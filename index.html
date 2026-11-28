@@ -116,7 +116,26 @@
     /* =====================================================================
        1. CẤU HÌNH HỆ THỐNG, CƠ CẤU 5 BAN + BAN CHỦ NHIỆM & XẾP LOẠI S/A/B/C/D
        ===================================================================== */
-    const STORAGE_KEY = 'MEC_CHE_GUEVARA_CLUB_DB_V1';
+    const STORAGE_KEY = 'MEC_CHE_GUEVARA_CLUB_DB_V2';
+    const LEGACY_STORAGE_KEY = 'MEC_CHE_GUEVARA_CLUB_DB_V1';
+
+    // Chuẩn hóa username (bỏ khoảng trắng thừa, chữ thường)
+    function normalizeUsername(str) {
+      return String(str || '').trim().toLowerCase().replace(/\s+/g, '');
+    }
+
+    // Chuẩn hóa mã kích hoạt MEC-XXXX (tự thêm dấu gạch ngang nếu gõ MEC1234, chuẩn hóa dấu gạch)
+    function normalizeActivationCode(str) {
+      let clean = String(str || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[\s–—_]+/g, '-')
+        .replace(/-+/g, '-');
+      if (/^MEC\d{4,}$/.test(clean)) {
+        clean = 'MEC-' + clean.slice(3);
+      }
+      return clean;
+    }
 
     // 5 Ban chuyên môn chính của MEC
     const SPECIALIZED_DEPARTMENTS = {
@@ -212,7 +231,7 @@
 
     const AVATAR_ICONS = ['✨', '📸', '⚡', '🎨', '✍️', '📢', '🤝', '👑', '💜', '🌸'];
 
-    // Quy đổi điểm thang 100 sang Xếp loại S / A / B / C / D theo đúng tiêu chuẩn yêu cầu
+    // Quy đổi điểm thang 100 sang Xếp loại S / A / B / C / D
     function getRankTier(score, hasData = true) {
       if (!hasData) {
         return {
@@ -315,13 +334,16 @@
         activationCodes: [],
         events: [],
         evaluations: [],
+        settings: {
+          allowSelfRegister: true
+        },
         currentUserId: null
       };
     }
 
     function loadDatabaseFromStorage() {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
         if (!raw) return createInitialBlankDatabase();
         const parsed = JSON.parse(raw);
         if (!parsed || !Array.isArray(parsed.members) || parsed.members.length === 0) {
@@ -335,6 +357,12 @@
           activationCodes: Array.isArray(parsed.activationCodes) ? parsed.activationCodes : [],
           events: Array.isArray(parsed.events) ? parsed.events : [],
           evaluations: Array.isArray(parsed.evaluations) ? parsed.evaluations : [],
+          settings: {
+            allowSelfRegister:
+              typeof parsed.settings?.allowSelfRegister === 'boolean'
+                ? parsed.settings.allowSelfRegister
+                : true
+          },
           currentUserId: parsed.currentUserId || null
         };
       } catch (err) {
@@ -372,6 +400,19 @@
           eventsCount: completedEvents
         };
       });
+    }
+
+    // Sinh mã thành viên kế tiếp không trùng lặp (MEC-002, MEC-003...)
+    function getNextMemberCode(membersList) {
+      let maxNum = membersList.length;
+      membersList.forEach(m => {
+        const match = String(m.memberCode || '').match(/^MEC-(\d+)$/i);
+        if (match) {
+          const n = parseInt(match[1], 10);
+          if (n > maxNum) maxNum = n;
+        }
+      });
+      return `MEC-${String(maxNum + 1).padStart(3, '0')}`;
     }
 
     /* =====================================================================
@@ -414,12 +455,24 @@
       const [activeTab, setActiveTab] = useState('dashboard'); // dashboard | members | events | evaluation | leaderboard
       const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-      // Auth states
-      const [authMode, setAuthMode] = useState('login'); // 'login' | 'activate'
+      // Auth states: 'login' | 'register' | 'activate'
+      const [authMode, setAuthMode] = useState('login');
       const [loginUsername, setLoginUsername] = useState('');
       const [loginPassword, setLoginPassword] = useState('');
+      const [loginHint, setLoginHint] = useState(null); // { type: 'code' | 'pending' | 'notfound', value?: string }
 
-      // Activation form states
+      // Self-Registration form states (Tự đăng ký chờ BCN duyệt)
+      const [regFullName, setRegFullName] = useState('');
+      const [regClassName, setRegClassName] = useState('');
+      const [regDept, setRegDept] = useState('content');
+      const [regSubTeam, setRegSubTeam] = useState('photography');
+      const [regUsername, setRegUsername] = useState('');
+      const [regPassword, setRegPassword] = useState('');
+      const [regContact, setRegContact] = useState('');
+      const [regBio, setRegBio] = useState('');
+      const [pendingSuccessInfo, setPendingSuccessInfo] = useState(null);
+
+      // Activation form states (Kích hoạt mã BCN cấp)
       const [actCode, setActCode] = useState('');
       const [actUsername, setActUsername] = useState('');
       const [actPassword, setActPassword] = useState('');
@@ -444,9 +497,21 @@
         }
       }, [db]);
 
+      // Nếu Admin tắt tự đăng ký trong lúc user đang ở tab register, tự chuyển về login
+      useEffect(() => {
+        if (!db.settings?.allowSelfRegister && authMode === 'register') {
+          setAuthMode('login');
+        }
+      }, [db.settings?.allowSelfRegister, authMode]);
+
       const currentUser = useMemo(
         () => db.members.find(m => m.id === db.currentUserId) || null,
         [db.members, db.currentUserId]
+      );
+
+      const pendingMembersCount = useMemo(
+        () => db.members.filter(m => m.status === 'pending').length,
+        [db.members]
       );
 
       const showToast = (message, type = 'success') => {
@@ -454,7 +519,7 @@
         setToasts(prev => [...prev, { id, message, type }]);
         setTimeout(() => {
           setToasts(prev => prev.filter(t => t.id !== id));
-        }, 3800);
+        }, 4200);
       };
 
       const copyToClipboard = (text, msg = 'Đã sao chép vào bộ nhớ tạm!') => {
@@ -482,6 +547,7 @@
           'Ban Chuyên Môn',
           'Phân Mảng',
           'Vai Trò',
+          'Trạng Thái',
           'Số Sự Kiện',
           'Số Lượt Chấm',
           'Điểm Trung Bình',
@@ -493,6 +559,8 @@
           const deptName = ALL_DEPARTMENTS[m.department]?.name || m.department;
           const subName =
             m.subTeam === 'photography' ? 'Chụp hình' : m.subTeam === 'operations' ? 'Chạy sự kiện' : '-';
+          const statusLabel =
+            m.status === 'active' ? 'Hoạt động' : m.status === 'pending' ? 'Chờ duyệt' : 'Đã khóa';
           const rank = getRankTier(m.avgScore, m.evalCount > 0).label;
           return [
             m.memberCode,
@@ -501,6 +569,7 @@
             deptName,
             subName,
             m.roleTitle,
+            statusLabel,
             m.eventsCount,
             m.evalCount,
             m.avgScore,
@@ -533,7 +602,8 @@
             members: db.members,
             activationCodes: db.activationCodes,
             events: db.events,
-            evaluations: db.evaluations
+            evaluations: db.evaluations,
+            settings: db.settings
           }
         };
         const blob = new Blob([JSON.stringify(backupPayload, null, 2)], { type: 'application/json' });
@@ -571,7 +641,13 @@
               members: syncedMembers,
               activationCodes: Array.isArray(source.activationCodes) ? source.activationCodes : [],
               events: restoredEvents,
-              evaluations: restoredEvals
+              evaluations: restoredEvals,
+              settings: {
+                allowSelfRegister:
+                  typeof source.settings?.allowSelfRegister === 'boolean'
+                    ? source.settings.allowSelfRegister
+                    : prev.settings.allowSelfRegister
+              }
             }));
             showToast('Khôi phục dữ liệu từ file JSON thành công!', 'success');
           } catch (err) {
@@ -586,6 +662,7 @@
         const fresh = createInitialBlankDatabase();
         fresh.currentUserId = 'admin-root';
         localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
         setDb(fresh);
         setProfileModalOpen(false);
         setActiveTab('dashboard');
@@ -593,62 +670,185 @@
       };
 
       /* ===================================================================
-         5. XỬ LÝ ĐĂNG NHẬP & KÍCH HOẠT MÃ BCN CẤP
+         5. XỬ LÝ ĐĂNG NHẬP, TỰ ĐĂNG KÝ CHỜ DUYỆT & KÍCH HOẠT MÃ BCN CẤP
          =================================================================== */
       const handleLogin = (e) => {
         e.preventDefault();
-        const u = loginUsername.trim().toLowerCase();
-        const found = db.members.find(
-          m => m.username.toLowerCase() === u || m.memberCode.toLowerCase() === u
+        setLoginHint(null);
+        const rawInput = loginUsername.trim();
+        const u = normalizeUsername(rawInput);
+        const possibleCode = normalizeActivationCode(rawInput);
+
+        // Kiểm tra xem người dùng có nhập nhầm Mã kích hoạt (MEC-XXXX) vào ô Đăng nhập không
+        const matchedCode = db.activationCodes.find(
+          c => normalizeActivationCode(c.code) === possibleCode
         );
-        if (!found) {
-          showToast('Tài khoản không tồn tại. Vui lòng kiểm tra lại hoặc liên hệ Ban Chủ Nhiệm!', 'error');
+        if (matchedCode) {
+          setLoginHint({ type: 'code', value: matchedCode.code, used: matchedCode.used });
+          showToast(
+            matchedCode.used
+              ? `Mã ${matchedCode.code} đã được dùng để kích hoạt tài khoản trước đó. Hãy đăng nhập bằng tên đăng nhập của bạn!`
+              : `Bạn đang nhập Mã kích hoạt (${matchedCode.code})! Hãy chuyển sang tab "Kích Hoạt Mã BCN Cấp" để tạo tài khoản.`,
+            'info'
+          );
           return;
         }
-        if (found.password !== loginPassword) {
-          showToast('Mật khẩu chưa chính xác!', 'error');
+
+        const found = db.members.find(
+          m => normalizeUsername(m.username) === u || String(m.memberCode || '').trim().toUpperCase() === rawInput.toUpperCase()
+        );
+
+        if (!found) {
+          setLoginHint({ type: 'notfound' });
+          showToast('Tài khoản không tồn tại trên trình duyệt này. Vui lòng kiểm tra lại hoặc đăng ký/kích hoạt mã!', 'error');
+          return;
+        }
+        if (found.password !== loginPassword && found.password !== loginPassword.trim()) {
+          showToast('Mật khẩu chưa chính xác! Vui lòng kiểm tra lại (lưu ý chữ hoa/thường).', 'error');
+          return;
+        }
+        if (found.status === 'pending') {
+          setLoginHint({ type: 'pending', name: found.fullName });
+          showToast('Tài khoản của bạn đang chờ Ban Chủ Nhiệm phê duyệt!', 'info');
           return;
         }
         if (found.status === 'locked') {
           showToast('Tài khoản này đang bị Ban Chủ Nhiệm tạm khóa.', 'error');
           return;
         }
+
         setDb(prev => ({ ...prev, currentUserId: found.id }));
         setLoginUsername('');
         setLoginPassword('');
+        setLoginHint(null);
         setActiveTab('dashboard');
         showToast(`Chào mừng ${found.fullName} đến với hệ thống MEC!`, 'success');
       };
 
+      // Xử lý thành viên tự đăng ký tài khoản (chờ BCN duyệt)
+      const handleSelfRegister = (e) => {
+        e.preventDefault();
+        if (!db.settings?.allowSelfRegister) {
+          showToast('Tính năng tự đăng ký hiện đang tạm đóng bởi Ban Chủ Nhiệm.', 'error');
+          return;
+        }
+        const cleanUser = normalizeUsername(regUsername);
+        if (cleanUser.length < 3) {
+          showToast('Tên đăng nhập cần tối thiểu 3 ký tự (không dấu, không khoảng trắng).', 'error');
+          return;
+        }
+        if (db.members.some(m => normalizeUsername(m.username) === cleanUser)) {
+          showToast('Tên đăng nhập này đã được sử dụng, vui lòng chọn tên khác!', 'error');
+          return;
+        }
+        if (regPassword.trim().length < 3) {
+          showToast('Mật khẩu cần tối thiểu 3 ký tự.', 'error');
+          return;
+        }
+        if (!regFullName.trim() || !regClassName.trim()) {
+          showToast('Vui lòng nhập đầy đủ Họ tên và Lớp của bạn.', 'error');
+          return;
+        }
+
+        const nextCode = getNextMemberCode(db.members);
+        const subTeamVal = regDept === 'events' ? regSubTeam : null;
+        const newPendingMember = {
+          id: 'mec-' + Date.now(),
+          memberCode: nextCode,
+          username: cleanUser,
+          password: regPassword.trim(),
+          fullName: regFullName.trim(),
+          className: regClassName.trim(),
+          department: regDept,
+          subTeam: subTeamVal,
+          role: 'member',
+          roleTitle:
+            subTeamVal === 'photography'
+              ? 'Thành viên Chụp hình'
+              : subTeamVal === 'operations'
+              ? 'Thành viên Chạy sự kiện'
+              : 'Thành viên chính thức',
+          totalPoints: 0,
+          avgScore: 0,
+          evalCount: 0,
+          eventsCount: 0,
+          phone: regContact.trim(),
+          email: '',
+          socialLink: regContact.trim(),
+          bio:
+            regBio.trim() ||
+            `Đăng ký gia nhập ${ALL_DEPARTMENTS[regDept]?.name} - MEC THPT Chê Ghê-va-ra.`,
+          avatarGrad: AVATAR_GRADIENTS[db.members.length % AVATAR_GRADIENTS.length],
+          avatarIcon:
+            subTeamVal === 'photography'
+              ? '📸'
+              : subTeamVal === 'operations'
+              ? '⚡'
+              : ALL_DEPARTMENTS[regDept]?.icon || '✨',
+          avatarUrl: '',
+          status: 'pending',
+          registrationSource: 'self',
+          createdAt: new Date().toLocaleDateString('vi-VN')
+        };
+
+        setDb(prev => ({
+          ...prev,
+          members: [...prev.members, newPendingMember]
+        }));
+
+        setPendingSuccessInfo({
+          fullName: newPendingMember.fullName,
+          username: newPendingMember.username,
+          departmentName: ALL_DEPARTMENTS[regDept]?.name,
+          subTeamLabel:
+            subTeamVal === 'photography'
+              ? '📸 Chụp hình'
+              : subTeamVal === 'operations'
+              ? '⚡ Chạy sự kiện'
+              : null
+        });
+
+        setRegFullName('');
+        setRegClassName('');
+        setRegUsername('');
+        setRegPassword('');
+        setRegContact('');
+        setRegBio('');
+        showToast('Đã gửi yêu cầu đăng ký! Vui lòng chờ Ban Chủ Nhiệm phê duyệt.', 'success');
+      };
+
       // Tìm thông tin mã kích hoạt theo thời gian thực khi thành viên nhập mã
       const matchedActivationCode = useMemo(() => {
-        const clean = actCode.trim().toUpperCase();
+        const clean = normalizeActivationCode(actCode);
         if (!clean) return null;
-        return db.activationCodes.find(c => c.code.toUpperCase() === clean) || null;
+        return db.activationCodes.find(c => normalizeActivationCode(c.code) === clean) || null;
       }, [actCode, db.activationCodes]);
 
       const handleActivateMember = (e) => {
         e.preventDefault();
-        const cleanCode = actCode.trim().toUpperCase();
-        const codeObj = db.activationCodes.find(c => c.code.toUpperCase() === cleanCode);
+        const cleanCode = normalizeActivationCode(actCode);
+        const codeObj = db.activationCodes.find(c => normalizeActivationCode(c.code) === cleanCode);
         if (!codeObj) {
-          showToast('Mã kích hoạt không hợp lệ. Vui lòng liên hệ Ban Chủ Nhiệm MEC!', 'error');
+          showToast(
+            `Không tìm thấy mã "${cleanCode}". Lưu ý: Mã BCN cấp phải được tạo trên cùng trình duyệt hoặc khôi phục từ file dữ liệu CLB!`,
+            'error'
+          );
           return;
         }
         if (codeObj.used) {
-          showToast('Mã kích hoạt này đã được sử dụng!', 'error');
+          showToast(`Mã ${codeObj.code} đã được sử dụng trước đó bởi ${codeObj.activatedBy || 'thành viên khác'}!`, 'error');
           return;
         }
-        const cleanUser = actUsername.trim().toLowerCase();
+        const cleanUser = normalizeUsername(actUsername);
         if (cleanUser.length < 3) {
-          showToast('Tên đăng nhập cần tối thiểu 3 ký tự.', 'error');
+          showToast('Tên đăng nhập cần tối thiểu 3 ký tự (không dấu, không khoảng trắng).', 'error');
           return;
         }
-        if (db.members.some(m => m.username.toLowerCase() === cleanUser)) {
+        if (db.members.some(m => normalizeUsername(m.username) === cleanUser)) {
           showToast('Tên đăng nhập này đã tồn tại, hãy chọn tên khác.', 'error');
           return;
         }
-        if (actPassword.length < 3) {
+        if (actPassword.trim().length < 3) {
           showToast('Mật khẩu cần tối thiểu 3 ký tự.', 'error');
           return;
         }
@@ -657,13 +857,13 @@
           return;
         }
 
-        const nextNumber = String(db.members.length + 1).padStart(3, '0');
+        const nextMemberCode = getNextMemberCode(db.members);
         const newMemberId = 'mec-' + Date.now();
         const newMember = {
           id: newMemberId,
-          memberCode: `MEC-${nextNumber}`,
+          memberCode: nextMemberCode,
           username: cleanUser,
-          password: actPassword,
+          password: actPassword.trim(),
           fullName: actFullName.trim(),
           className: actClassName.trim(),
           department: codeObj.department,
@@ -671,7 +871,9 @@
           role: codeObj.role || 'member',
           roleTitle:
             codeObj.roleTitle ||
-            (codeObj.role === 'lead'
+            (codeObj.role === 'admin'
+              ? 'Ban Chủ Nhiệm CLB'
+              : codeObj.role === 'lead'
               ? `Trưởng/Phó ${ALL_DEPARTMENTS[codeObj.department]?.name}`
               : codeObj.subTeam === 'photography'
               ? 'Thành viên Chụp hình'
@@ -695,12 +897,18 @@
               : ALL_DEPARTMENTS[codeObj.department]?.icon || '✨',
           avatarUrl: '',
           status: 'active',
+          registrationSource: 'code',
           createdAt: new Date().toLocaleDateString('vi-VN')
         };
 
         const updatedCodes = db.activationCodes.map(c =>
           c.code === codeObj.code
-            ? { ...c, used: true, activatedBy: `${newMember.fullName} (${newMember.className})`, activatedAt: new Date().toLocaleDateString('vi-VN') }
+            ? {
+                ...c,
+                used: true,
+                activatedBy: `${newMember.fullName} (${newMember.className})`,
+                activatedAt: new Date().toLocaleDateString('vi-VN')
+              }
             : c
         );
         const updatedMembers = [...db.members, newMember];
@@ -723,9 +931,11 @@
       };
 
       /* ===================================================================
-         6. MÀN HÌNH ĐĂNG NHẬP & KÍCH HOẠT TÀI KHOẢN (KHÔNG CÓ DEMO DỮ LIỆU MẪU)
+         6. MÀN HÌNH ĐĂNG NHẬP / TỰ ĐĂNG KÝ / KÍCH HOẠT MÃ BCN CẤP
          =================================================================== */
       if (!currentUser) {
+        const allowSelfReg = Boolean(db.settings?.allowSelfRegister);
+
         return (
           <div className="min-h-screen flex flex-col justify-center items-center p-4 sm:p-6 relative overflow-hidden">
             <ToastContainer toasts={toasts} />
@@ -766,52 +976,108 @@
                   </div>
                 </div>
 
-                <div className="relative z-10 mt-8 pt-5 border-t border-white/20 text-xs text-pink-100 space-y-1.5">
+                <div className="relative z-10 mt-8 pt-5 border-t border-white/20 text-xs text-pink-100 space-y-2">
                   <div className="font-bold text-white flex items-center gap-1.5">
                     <span>🔐</span>
-                    <span>Quy chế cấp tài khoản nội bộ MEC</span>
+                    <span>Cổng truy cập thành viên MEC</span>
                   </div>
                   <p className="leading-relaxed">
-                    Hệ thống không mở đăng ký tự do. Thành viên mới nhận <strong>Mã kích hoạt (MEC-XXXX)</strong> trực tiếp từ Ban Chủ Nhiệm để khởi tạo tài khoản cá nhân.
+                    • <strong>Có mã BCN cấp (MEC-XXXX):</strong> Kích hoạt ngay lập tức.<br />
+                    • <strong>Tự đăng ký tài khoản:</strong>{' '}
+                    {allowSelfReg
+                      ? 'Đang mở — Gửi thông tin để Ban Chủ Nhiệm duyệt.'
+                      : 'Hiện đang tạm đóng bởi Ban Chủ Nhiệm.'}
                   </p>
                 </div>
               </div>
 
-              {/* Cột phải: Form Đăng nhập & Kích hoạt tài khoản */}
-              <div className="lg:col-span-7 p-7 sm:p-10 bg-white/95 flex flex-col justify-center">
-                <div className="flex p-1.5 rounded-2xl bg-purple-50 border border-purple-100 mb-7">
+              {/* Cột phải: Form Đăng nhập / Tự đăng ký / Kích hoạt mã */}
+              <div className="lg:col-span-7 p-6 sm:p-9 bg-white/95 flex flex-col justify-center">
+                {/* Thanh chuyển tab 3 chế độ */}
+                <div className="flex flex-wrap p-1.5 rounded-2xl bg-purple-50 border border-purple-100 mb-6 gap-1">
                   <button
                     type="button"
-                    onClick={() => setAuthMode('login')}
-                    className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-bold transition ${
+                    onClick={() => {
+                      setAuthMode('login');
+                      setLoginHint(null);
+                    }}
+                    className={`flex-1 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition ${
                       authMode === 'login'
                         ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow-md shadow-pink-500/20'
                         : 'text-purple-700 hover:bg-purple-100/60'
                     }`}
                   >
-                    Đăng Nhập Hệ Thống
+                    Đăng Nhập
                   </button>
+
+                  {allowSelfReg && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode('register');
+                        setPendingSuccessInfo(null);
+                      }}
+                      className={`flex-1 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition ${
+                        authMode === 'register'
+                          ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow-md shadow-pink-500/20'
+                          : 'text-purple-700 hover:bg-purple-100/60'
+                      }`}
+                    >
+                      Tự Đăng Ký
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => setAuthMode('activate')}
-                    className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-bold transition ${
+                    className={`flex-1 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition ${
                       authMode === 'activate'
                         ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow-md shadow-pink-500/20'
                         : 'text-purple-700 hover:bg-purple-100/60'
                     }`}
                   >
-                    Kích Hoạt Mã BCN Cấp
+                    Kích Hoạt Mã BCN
                   </button>
                 </div>
 
-                {authMode === 'login' ? (
-                  <form onSubmit={handleLogin} className="space-y-5">
+                {/* MODE 1: ĐĂNG NHẬP */}
+                {authMode === 'login' && (
+                  <form onSubmit={handleLogin} className="space-y-4">
                     <div>
                       <h2 className="font-display text-2xl font-extrabold text-gray-900">Đăng Nhập MEC ✨</h2>
-                      <p className="text-sm text-gray-500 mt-1">
-                        Sử dụng tài khoản Ban Chủ Nhiệm hoặc tài khoản thành viên đã kích hoạt.
+                      <p className="text-xs sm:text-sm text-gray-500 mt-1">
+                        Sử dụng tài khoản Ban Chủ Nhiệm hoặc tài khoản thành viên đã được duyệt / kích hoạt.
                       </p>
                     </div>
+
+                    {loginHint?.type === 'code' && (
+                      <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-900 space-y-2">
+                        <div className="font-bold">
+                          💡 Bạn vừa nhập Mã kích hoạt ({loginHint.value}) vào ô Đăng nhập!
+                        </div>
+                        {!loginHint.used ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActCode(loginHint.value);
+                              setAuthMode('activate');
+                              setLoginHint(null);
+                            }}
+                            className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-white font-bold"
+                          >
+                            Chuyển sang Kích Hoạt Mã {loginHint.value} →
+                          </button>
+                        ) : (
+                          <div>Mã này đã được sử dụng. Hãy nhập <strong>Tên đăng nhập</strong> bạn đã tạo khi kích hoạt.</div>
+                        )}
+                      </div>
+                    )}
+
+                    {loginHint?.type === 'pending' && (
+                      <div className="p-3.5 rounded-2xl bg-purple-50 border border-purple-200 text-xs text-purple-900">
+                        ⏳ Tài khoản của <strong>{loginHint.name}</strong> đang ở trạng thái <strong>Chờ BCN phê duyệt</strong>. Vui lòng báo Ban Chủ Nhiệm duyệt trong mục <em>Quản Lý Thành Viên</em>.
+                      </div>
+                    )}
 
                     <div>
                       <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
@@ -848,23 +1114,216 @@
                       Đăng Nhập Vào CLB
                     </button>
 
-                    <div className="p-3.5 rounded-2xl bg-purple-50/80 border border-purple-100 text-xs text-gray-600 flex items-center justify-between gap-2">
-                      <span>💡 Chưa kích hoạt tài khoản mới?</span>
-                      <button
-                        type="button"
-                        onClick={() => setAuthMode('activate')}
-                        className="font-bold text-pink-600 hover:underline"
-                      >
-                        Nhập mã BCN cấp →
-                      </button>
+                    <div className="p-3.5 rounded-2xl bg-purple-50/80 border border-purple-100 text-xs text-gray-600 flex flex-wrap items-center justify-between gap-2">
+                      <span>🌱 Thành viên mới chưa có tài khoản?</span>
+                      <div className="flex items-center gap-3">
+                        {allowSelfReg && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAuthMode('register');
+                              setPendingSuccessInfo(null);
+                            }}
+                            className="font-bold text-purple-700 hover:underline"
+                          >
+                            Tự đăng ký →
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setAuthMode('activate')}
+                          className="font-bold text-pink-600 hover:underline"
+                        >
+                          Nhập mã BCN cấp →
+                        </button>
+                      </div>
                     </div>
                   </form>
-                ) : (
+                )}
+
+                {/* MODE 2: THÀNH VIÊN TỰ ĐĂNG KÝ (CHỜ ADMIN DUYỆT) */}
+                {authMode === 'register' && allowSelfReg && (
+                  pendingSuccessInfo ? (
+                    <div className="p-6 rounded-3xl bg-gradient-to-br from-pink-50 to-purple-50 border border-pink-200 text-center space-y-3">
+                      <div className="text-4xl">🎉</div>
+                      <h3 className="font-display text-lg font-extrabold text-gray-900">
+                        Đã Gửi Đăng Ký Thành Công!
+                      </h3>
+                      <p className="text-xs text-gray-600 leading-relaxed max-w-md mx-auto">
+                        Tài khoản <strong className="text-purple-700">@{pendingSuccessInfo.username}</strong> của{' '}
+                        <strong>{pendingSuccessInfo.fullName}</strong> ({pendingSuccessInfo.departmentName}
+                        {pendingSuccessInfo.subTeamLabel ? ` • ${pendingSuccessInfo.subTeamLabel}` : ''}) đang chờ{' '}
+                        <strong>Ban Chủ Nhiệm MEC</strong> phê duyệt.
+                      </p>
+                      <div className="pt-2 flex flex-wrap justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLoginUsername(pendingSuccessInfo.username);
+                            setAuthMode('login');
+                            setPendingSuccessInfo(null);
+                          }}
+                          className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-white text-xs font-bold shadow"
+                        >
+                          Quay Về Đăng Nhập
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingSuccessInfo(null)}
+                          className="px-4 py-2.5 rounded-xl bg-white border border-purple-200 text-purple-700 text-xs font-bold"
+                        >
+                          Đăng Ký Thêm Tài Khoản Khác
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <form onSubmit={handleSelfRegister} className="space-y-3">
+                      <div>
+                        <h2 className="font-display text-xl font-extrabold text-gray-900">
+                          Đăng Ký Thành Viên MEC 📝
+                        </h2>
+                        <p className="text-xs text-gray-500 mt-0.5">
+                          Điền thông tin cá nhân của bạn. Tài khoản sẽ hoạt động ngay sau khi Ban Chủ Nhiệm duyệt.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold text-gray-700 mb-1">Họ và tên đầy đủ *</label>
+                          <input
+                            type="text"
+                            required
+                            value={regFullName}
+                            onChange={e => setRegFullName(e.target.value)}
+                            placeholder="VD: Trần Ngọc Bảo Vy"
+                            className="w-full px-3.5 py-2 rounded-xl border border-purple-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-gray-700 mb-1">Lớp *</label>
+                          <input
+                            type="text"
+                            required
+                            value={regClassName}
+                            onChange={e => setRegClassName(e.target.value)}
+                            placeholder="VD: 10A2, 11B1..."
+                            className="w-full px-3.5 py-2 rounded-xl border border-purple-200 text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-gray-700 mb-1">Ban chuyên môn đăng ký *</label>
+                        <select
+                          value={regDept}
+                          onChange={e => setRegDept(e.target.value)}
+                          className="w-full px-3.5 py-2 rounded-xl border border-purple-200 text-sm bg-white font-semibold"
+                        >
+                          {Object.values(SPECIALIZED_DEPARTMENTS).map(d => (
+                            <option key={d.id} value={d.id}>
+                              {d.icon} {d.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {regDept === 'events' && (
+                        <div className="p-3 rounded-2xl bg-purple-50 border border-purple-200">
+                          <label className="block text-xs font-bold text-purple-800 mb-1.5">
+                            Chọn phân mảng trong Ban Sự kiện - Hậu cần *
+                          </label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setRegSubTeam('photography')}
+                              className={`py-2 px-3 rounded-xl text-xs font-bold border transition ${
+                                regSubTeam === 'photography'
+                                  ? 'bg-violet-600 text-white border-violet-600 shadow'
+                                  : 'bg-white text-gray-700 border-purple-200'
+                              }`}
+                            >
+                              📸 Chụp hình
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRegSubTeam('operations')}
+                              className={`py-2 px-3 rounded-xl text-xs font-bold border transition ${
+                                regSubTeam === 'operations'
+                                  ? 'bg-rose-600 text-white border-rose-600 shadow'
+                                  : 'bg-white text-gray-700 border-purple-200'
+                              }`}
+                            >
+                              ⚡ Chạy sự kiện
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold text-gray-700 mb-1">Tên đăng nhập *</label>
+                          <input
+                            type="text"
+                            required
+                            value={regUsername}
+                            onChange={e => setRegUsername(e.target.value)}
+                            placeholder="VD: baovy.mec"
+                            className="w-full px-3.5 py-2 rounded-xl border border-purple-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-gray-700 mb-1">Mật khẩu *</label>
+                          <input
+                            type="password"
+                            required
+                            value={regPassword}
+                            onChange={e => setRegPassword(e.target.value)}
+                            placeholder="Tối thiểu 3 ký tự"
+                            className="w-full px-3.5 py-2 rounded-xl border border-purple-200 text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold text-gray-700 mb-1">SĐT / Link Facebook</label>
+                          <input
+                            type="text"
+                            value={regContact}
+                            onChange={e => setRegContact(e.target.value)}
+                            placeholder="VD: 0909xxxxxx"
+                            className="w-full px-3.5 py-2 rounded-xl border border-purple-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-gray-700 mb-1">Giới thiệu ngắn</label>
+                          <input
+                            type="text"
+                            value={regBio}
+                            onChange={e => setRegBio(e.target.value)}
+                            placeholder="Sở trường, kinh nghiệm..."
+                            className="w-full px-3.5 py-2 rounded-xl border border-purple-200 text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        className="w-full py-3 rounded-xl bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600 text-white font-bold text-sm shadow-lg shadow-pink-500/25 hover:opacity-95 transition"
+                      >
+                        Gửi Đăng Ký Chờ BCN Duyệt
+                      </button>
+                    </form>
+                  )
+                )}
+
+                {/* MODE 3: KÍCH HOẠT MÃ BCN CẤP */}
+                {authMode === 'activate' && (
                   <form onSubmit={handleActivateMember} className="space-y-3.5">
                     <div>
-                      <h2 className="font-display text-xl font-extrabold text-gray-900">Kích Hoạt Tài Khoản Thành Viên 🎟️</h2>
+                      <h2 className="font-display text-xl font-extrabold text-gray-900">Kích Hoạt Tài Khoản Bằng Mã 🎟️</h2>
                       <p className="text-xs text-gray-500 mt-0.5">
-                        Nhập mã kích hoạt (MEC-XXXX) do Ban Chủ Nhiệm cấp và điền thông tin cá nhân của bạn.
+                        Nhập mã kích hoạt (MEC-XXXX) do Ban Chủ Nhiệm cấp để vào thẳng CLB mà không cần chờ duyệt.
                       </p>
                     </div>
 
@@ -878,7 +1337,7 @@
                         placeholder="VD: MEC-4829"
                         className="w-full px-4 py-2.5 rounded-xl border border-purple-200 font-mono font-extrabold uppercase text-purple-700 text-sm focus:outline-none focus:ring-2 focus:ring-pink-500"
                       />
-                      {matchedActivationCode && !matchedActivationCode.used && (
+                      {actCode.trim().length > 0 && matchedActivationCode && !matchedActivationCode.used && (
                         <div className="mt-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800">
                           ✅ Mã hợp lệ: <strong>{ALL_DEPARTMENTS[matchedActivationCode.department]?.name}</strong>
                           {matchedActivationCode.subTeam === 'photography' && ' • 📸 Chụp hình'}
@@ -886,9 +1345,14 @@
                           {matchedActivationCode.recipientNote ? ` (Ghi chú: ${matchedActivationCode.recipientNote})` : ''}
                         </div>
                       )}
-                      {matchedActivationCode && matchedActivationCode.used && (
+                      {actCode.trim().length > 0 && matchedActivationCode && matchedActivationCode.used && (
                         <div className="mt-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700">
-                          ⚠️ Mã này đã được sử dụng trước đó.
+                          ⚠️ Mã này đã được sử dụng trước đó bởi {matchedActivationCode.activatedBy || 'thành viên khác'}.
+                        </div>
+                      )}
+                      {actCode.trim().length >= 4 && !matchedActivationCode && (
+                        <div className="mt-1.5 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
+                          ℹ️ Chưa khớp mã trong danh sách hiện tại ({db.activationCodes.length} mã đã tạo trên trình duyệt này).
                         </div>
                       )}
                     </div>
@@ -976,7 +1440,13 @@
 
       const navItems = [
         { id: 'dashboard', label: 'Trang Chủ', icon: '🏠', desc: 'Tổng quan hoạt động MEC' },
-        { id: 'members', label: 'Quản Lý Thành Viên', icon: '👥', desc: '5 Ban & Cấp mã BCN' },
+        {
+          id: 'members',
+          label: 'Quản Lý Thành Viên',
+          icon: '👥',
+          desc: '5 Ban, Duyệt TV & Cấp mã',
+          badge: isAdminOrLead && pendingMembersCount > 0 ? pendingMembersCount : null
+        },
         { id: 'events', label: 'Sự Kiện & Đăng Ký', icon: '🎪', desc: 'Lịch & Đăng ký tham gia' },
         { id: 'evaluation', label: 'Đánh Giá Hoạt Động', icon: '⭐', desc: 'Chấm điểm 4 tiêu chí' },
         { id: 'leaderboard', label: 'Xếp Hạng & Đua Top', icon: '🏆', desc: 'Vinh danh S / A / B / C / D' }
@@ -1014,19 +1484,30 @@
                     key={item.id}
                     type="button"
                     onClick={() => setActiveTab(item.id)}
-                    className={`w-full flex items-center gap-3.5 px-4 py-3.5 rounded-2xl text-left transition-all ${
+                    className={`w-full flex items-center justify-between gap-2 px-4 py-3.5 rounded-2xl text-left transition-all ${
                       active
                         ? 'bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600 text-white shadow-lg shadow-pink-500/25'
                         : 'text-gray-700 hover:bg-pink-50/80 hover:text-purple-700'
                     }`}
                   >
-                    <span className="text-xl">{item.icon}</span>
-                    <div>
-                      <div className="text-sm font-bold leading-tight">{item.label}</div>
-                      <div className={`text-[11px] mt-0.5 ${active ? 'text-pink-100' : 'text-gray-400'}`}>
-                        {item.desc}
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <span className="text-xl">{item.icon}</span>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold leading-tight truncate">{item.label}</div>
+                        <div className={`text-[11px] mt-0.5 truncate ${active ? 'text-pink-100' : 'text-gray-400'}`}>
+                          {item.desc}
+                        </div>
                       </div>
                     </div>
+                    {item.badge && (
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold shrink-0 ${
+                          active ? 'bg-white text-pink-600' : 'bg-pink-600 text-white'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1083,9 +1564,12 @@
                   <button
                     type="button"
                     onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-                    className="p-2 rounded-xl bg-pink-50 text-purple-700 border border-pink-200 font-bold"
+                    className="p-2 rounded-xl bg-pink-50 text-purple-700 border border-pink-200 font-bold relative"
                   >
                     ☰
+                    {isAdminOrLead && pendingMembersCount > 0 && (
+                      <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-pink-600"></span>
+                    )}
                   </button>
                   <div className="flex items-center gap-2">
                     <span className="px-2 py-0.5 rounded-lg bg-gradient-to-r from-pink-500 to-purple-600 text-white font-display font-extrabold text-xs">
@@ -1252,14 +1736,21 @@
                       setActiveTab(item.id);
                       setMobileMenuOpen(false);
                     }}
-                    className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-left text-sm font-bold ${
+                    className={`w-full flex items-center justify-between px-4 py-2.5 rounded-xl text-left text-sm font-bold ${
                       activeTab === item.id
                         ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white'
                         : 'text-gray-700 hover:bg-pink-50'
                     }`}
                   >
-                    <span>{item.icon}</span>
-                    <span>{item.label}</span>
+                    <span className="flex items-center gap-3">
+                      <span>{item.icon}</span>
+                      <span>{item.label}</span>
+                    </span>
+                    {item.badge && (
+                      <span className="px-2 py-0.5 rounded-full bg-pink-600 text-white text-xs font-extrabold">
+                        {item.badge}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -1321,7 +1812,7 @@
                     key={item.id}
                     type="button"
                     onClick={() => setActiveTab(item.id)}
-                    className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl text-[10px] font-bold transition ${
+                    className={`relative flex flex-col items-center justify-center px-2 py-1 rounded-xl text-[10px] font-bold transition ${
                       active ? 'text-pink-600 bg-pink-50' : 'text-gray-500'
                     }`}
                   >
@@ -1329,6 +1820,11 @@
                     <span className="truncate max-w-[66px]">
                       {item.label.replace('Quản Lý ', '').replace('Xếp Hạng & ', '')}
                     </span>
+                    {item.badge && (
+                      <span className="absolute top-0.5 right-1.5 px-1.5 rounded-full bg-pink-600 text-white text-[9px] font-extrabold">
+                        {item.badge}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1364,6 +1860,7 @@
        ===================================================================== */
     function DashboardPage({ currentUser, db, onNavigate }) {
       const activeMembers = db.members.filter(m => m.status === 'active');
+      const pendingMembers = db.members.filter(m => m.status === 'pending');
       const openOrOngoingEvents = db.events.filter(e => e.status === 'upcoming' || e.status === 'ongoing');
       const completedEvents = db.events.filter(e => e.status === 'completed');
 
@@ -1396,6 +1893,32 @@
 
       return (
         <div className="space-y-6">
+          {/* Thông báo nhanh khi có thành viên tự đăng ký đang chờ duyệt */}
+          {isAdminOrLead && pendingMembers.length > 0 && (
+            <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-50 to-pink-50 border border-pink-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+              <div className="flex items-center gap-3">
+                <span className="w-10 h-10 rounded-xl bg-pink-600 text-white font-display font-extrabold flex items-center justify-center shrink-0">
+                  {pendingMembers.length}
+                </span>
+                <div className="text-xs text-gray-800">
+                  <div className="font-extrabold text-sm text-pink-700">
+                    ⏳ Có {pendingMembers.length} thành viên mới tự đăng ký đang chờ Ban Chủ Nhiệm phê duyệt!
+                  </div>
+                  <div className="text-gray-600 mt-0.5">
+                    Kiểm tra ban chuyên môn và nhấn Phê duyệt để kích hoạt tài khoản cho thành viên.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('members')}
+                className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-white text-xs font-bold shadow shrink-0"
+              >
+                Duyệt Thành Viên Ngay →
+              </button>
+            </div>
+          )}
+
           {/* Banner chào mừng MEC */}
           <div className="rounded-3xl bg-gradient-to-r from-pink-600 via-fuchsia-600 to-purple-700 text-white p-6 sm:p-8 shadow-xl shadow-purple-500/15 relative overflow-hidden">
             <div className="absolute right-0 top-0 w-72 h-72 bg-white/10 rounded-full -translate-y-1/3 translate-x-1/4 blur-2xl pointer-events-none"></div>
@@ -1421,7 +1944,7 @@
                     onClick={() => onNavigate('members')}
                     className="px-4 py-3 rounded-2xl bg-white text-purple-700 hover:bg-pink-50 font-extrabold text-xs shadow-lg transition"
                   >
-                    🎟️ Cấp Mã Thành Viên
+                    👥 Quản Lý Thành Viên & Cấp Mã
                   </button>
                   <button
                     type="button"
@@ -1451,7 +1974,10 @@
               </div>
               <div className="font-display text-3xl font-extrabold text-gray-900">{activeMembers.length}</div>
               <div className="text-xs text-pink-600 font-semibold mt-1">
-                {db.activationCodes.filter(c => !c.used).length} mã kích hoạt đang chờ
+                {pendingMembers.length > 0
+                  ? `${pendingMembers.length} chờ duyệt • `
+                  : ''}
+                {db.activationCodes.filter(c => !c.used).length} mã kích hoạt chưa dùng
               </div>
             </div>
 
@@ -1497,7 +2023,7 @@
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="font-display font-extrabold text-lg text-gray-900">🏛️ Nhân Sự 5 Ban Chuyên Môn</h3>
-                  <p className="text-xs text-gray-500">Số lượng thành viên thật đang sinh hoạt tại từng ban</p>
+                  <p className="text-xs text-gray-500">Số lượng thành viên chính thức đang sinh hoạt tại từng ban</p>
                 </div>
                 <button
                   type="button"
@@ -1557,7 +2083,7 @@
                   <div className="text-4xl mb-2">🌟</div>
                   <div className="font-bold text-sm text-gray-800">Chưa có dữ liệu xếp hạng thi đua</div>
                   <p className="text-xs text-gray-500 max-w-xs mt-1 mb-4">
-                    Hãy cấp mã cho thành viên mới, tổ chức sự kiện hoặc chấm điểm đánh giá để khởi động bảng đua top MEC!
+                    Hãy cấp mã hoặc duyệt thành viên mới, tổ chức sự kiện hoặc chấm điểm đánh giá để khởi động bảng đua top MEC!
                   </p>
                   {isAdminOrLead && (
                     <button
@@ -1668,14 +2194,17 @@
     }
 
     /* =====================================================================
-       TRANG 2: QUẢN LÝ THÀNH VIÊN & CẤP MÃ KÍCH HOẠT (BCN / TRƯỞNG BAN)
+       TRANG 2: QUẢN LÝ THÀNH VIÊN, DUYỆT TỰ ĐĂNG KÝ & CẤP MÃ KÍCH HOẠT
        ===================================================================== */
     function MembersPage({ currentUser, db, setDb, showToast, copyToClipboard }) {
       const canManage = currentUser.role === 'admin' || currentUser.role === 'lead';
+      const isAdmin = currentUser.role === 'admin';
+      const allowSelfRegister = Boolean(db.settings?.allowSelfRegister);
 
       const [searchQuery, setSearchQuery] = useState('');
       const [filterDept, setFilterDept] = useState('all');
       const [filterSubTeam, setFilterSubTeam] = useState('all');
+      const [statusView, setStatusView] = useState('all'); // 'all' | 'active' | 'pending'
 
       // Modal cấp mã kích hoạt mới
       const [codeModalOpen, setCodeModalOpen] = useState(false);
@@ -1700,8 +2229,13 @@
       const [editingMember, setEditingMember] = useState(null);
       const [resetPassValue, setResetPassValue] = useState('');
 
-      // Xác nhận xóa inline (không dùng window.confirm)
+      // Xác nhận xóa inline
       const [confirmDeleteMemberId, setConfirmDeleteMemberId] = useState(null);
+
+      const pendingMembers = useMemo(
+        () => db.members.filter(m => m.status === 'pending'),
+        [db.members]
+      );
 
       const filteredMembers = useMemo(() => {
         return db.members.filter(m => {
@@ -1714,9 +2248,54 @@
           const matchSub =
             filterSubTeam === 'all' ||
             (m.department === 'events' && m.subTeam === filterSubTeam);
-          return matchSearch && matchDept && matchSub;
+          const matchStatus =
+            statusView === 'all'
+              ? true
+              : statusView === 'pending'
+              ? m.status === 'pending'
+              : m.status !== 'pending';
+          return matchSearch && matchDept && matchSub && matchStatus;
         });
-      }, [db.members, searchQuery, filterDept, filterSubTeam]);
+      }, [db.members, searchQuery, filterDept, filterSubTeam, statusView]);
+
+      // Bật / Tắt tính năng cho phép thành viên tự đăng ký
+      const handleToggleSelfRegister = () => {
+        if (!isAdmin && !canManage) return;
+        const nextVal = !allowSelfRegister;
+        setDb(prev => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            allowSelfRegister: nextVal
+          }
+        }));
+        showToast(
+          nextVal
+            ? 'Đã BẬT tính năng cho phép thành viên tự đăng ký tài khoản!'
+            : 'Đã TẮT tính năng tự đăng ký (chỉ nhận kích hoạt qua mã BCN cấp).',
+          'info'
+        );
+      };
+
+      // Phê duyệt tài khoản tự đăng ký
+      const handleApprovePendingMember = (member) => {
+        setDb(prev => ({
+          ...prev,
+          members: prev.members.map(m =>
+            m.id === member.id ? { ...m, status: 'active' } : m
+          )
+        }));
+        showToast(`Đã phê duyệt tài khoản cho ${member.fullName} (${member.className})!`, 'success');
+      };
+
+      // Từ chối tài khoản tự đăng ký
+      const handleRejectPendingMember = (member) => {
+        setDb(prev => ({
+          ...prev,
+          members: prev.members.filter(m => m.id !== member.id)
+        }));
+        showToast(`Đã từ chối yêu cầu đăng ký của ${member.fullName}.`, 'info');
+      };
 
       // Tạo mã kích hoạt MEC-XXXX
       const handleGenerateCode = (e) => {
@@ -1757,17 +2336,21 @@
       // Thêm trực tiếp thành viên
       const handleCreateDirectMember = (e) => {
         e.preventDefault();
-        const cleanUser = dirUsername.trim().toLowerCase();
-        if (db.members.some(m => m.username.toLowerCase() === cleanUser)) {
+        const cleanUser = normalizeUsername(dirUsername);
+        if (cleanUser.length < 3) {
+          showToast('Tên đăng nhập cần tối thiểu 3 ký tự!', 'error');
+          return;
+        }
+        if (db.members.some(m => normalizeUsername(m.username) === cleanUser)) {
           showToast('Tên đăng nhập đã tồn tại, hãy chọn tên khác!', 'error');
           return;
         }
-        const nextNum = String(db.members.length + 1).padStart(3, '0');
+        const nextCode = getNextMemberCode(db.members);
         const newMem = {
           id: 'mec-' + Date.now(),
-          memberCode: `MEC-${nextNum}`,
+          memberCode: nextCode,
           username: cleanUser,
-          password: dirPassword,
+          password: dirPassword.trim(),
           fullName: dirFullName.trim(),
           className: dirClassName.trim(),
           department: dirDept,
@@ -1801,6 +2384,7 @@
               : ALL_DEPARTMENTS[dirDept]?.icon || '✨',
           avatarUrl: '',
           status: 'active',
+          registrationSource: 'direct',
           createdAt: new Date().toLocaleDateString('vi-VN')
         };
 
@@ -1903,6 +2487,136 @@
             )}
           </div>
 
+          {/* Công tắc Bật / Tắt cho phép thành viên tự đăng ký tài khoản (Dành cho BCN/Admin) */}
+          {canManage && (
+            <div className="glass-card rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-purple-200/80">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-pink-500 to-purple-600 text-white flex items-center justify-center text-lg shrink-0 shadow">
+                  📝
+                </div>
+                <div>
+                  <div className="font-display font-extrabold text-sm text-gray-900 flex flex-wrap items-center gap-2">
+                    <span>Cho phép thành viên tự đăng ký tài khoản (Chờ BCN duyệt)</span>
+                    <span
+                      className={`text-[10px] px-2 py-0.5 rounded-full font-extrabold ${
+                        allowSelfRegister
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-gray-200 text-gray-600'
+                      }`}
+                    >
+                      {allowSelfRegister ? 'ĐANG BẬT' : 'ĐANG TẮT'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    {allowSelfRegister
+                      ? 'Thành viên mới có thể tự điền form đăng ký ngoài màn hình đăng nhập và chờ Ban Chủ Nhiệm duyệt. Tính năng cấp mã MEC-XXXX vẫn hoạt động song song.'
+                      : 'Chỉ những thành viên có mã MEC-XXXX do Ban Chủ Nhiệm cấp mới có thể tạo tài khoản.'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={allowSelfRegister}
+                onClick={handleToggleSelfRegister}
+                className={`relative inline-flex h-8 w-16 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                  allowSelfRegister
+                    ? 'bg-gradient-to-r from-pink-500 to-purple-600'
+                    : 'bg-gray-300'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-7 w-7 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+                    allowSelfRegister ? 'translate-x-8' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
+
+          {/* Hàng đợi phê duyệt thành viên tự đăng ký */}
+          {canManage && pendingMembers.length > 0 && (
+            <div className="rounded-3xl p-5 bg-gradient-to-br from-amber-50/90 via-pink-50/90 to-purple-50/90 border-2 border-pink-300 shadow-md">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="font-display font-extrabold text-sm text-pink-800 flex items-center gap-2">
+                  <span>⏳ Yêu Cầu Tự Đăng Ký Chờ Phê Duyệt ({pendingMembers.length})</span>
+                </h3>
+                <span className="text-[11px] font-bold text-purple-700">
+                  Có thể nhấn "Sửa" để đổi ban trước khi duyệt
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {pendingMembers.map(pm => {
+                  const dept = ALL_DEPARTMENTS[pm.department];
+                  return (
+                    <div
+                      key={pm.id}
+                      className="p-4 rounded-2xl bg-white border border-pink-200 shadow-sm flex flex-col justify-between gap-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <MemberAvatar member={pm} sizeClass="w-10 h-10 text-sm" />
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm text-gray-900 truncate">{pm.fullName}</div>
+                            <div className="text-xs text-gray-500">
+                              Lớp <strong>{pm.className}</strong> • @{pm.username}
+                            </div>
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              <span className={`px-2 py-0.5 rounded-md border text-[11px] font-bold ${dept?.badgeClass}`}>
+                                {dept?.icon} {dept?.name}
+                              </span>
+                              {pm.subTeam && (
+                                <span className="px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 text-[11px] font-bold">
+                                  {pm.subTeam === 'photography' ? '📸 Chụp hình' : '⚡ Chạy sự kiện'}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="text-[10px] text-gray-400 shrink-0">{pm.createdAt}</span>
+                      </div>
+
+                      {pm.bio && (
+                        <div className="text-xs text-gray-600 bg-purple-50/70 px-3 py-2 rounded-xl">
+                          💬 {pm.bio} {pm.phone ? `• 📱 ${pm.phone}` : ''}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-end gap-2 pt-1 border-t border-gray-100">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMember({ ...pm });
+                            setResetPassValue('');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-bold"
+                        >
+                          Sửa Ban
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRejectPendingMember(pm)}
+                          className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-bold"
+                        >
+                          ❌ Từ Chối
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleApprovePendingMember(pm)}
+                          className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white text-xs font-extrabold shadow"
+                        >
+                          ✅ Phê Duyệt
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Danh sách mã kích hoạt đã cấp */}
           {canManage && (
             <div className="glass-card rounded-3xl p-5">
@@ -1917,7 +2631,7 @@
 
               {db.activationCodes.length === 0 ? (
                 <div className="p-4 rounded-2xl bg-pink-50/60 border border-dashed border-pink-200 text-center text-xs text-gray-600">
-                  Chưa có mã kích hoạt nào được tạo. Nhấn <strong>"Cấp Mã Kích Hoạt (MEC-XXXX)"</strong> để cấp mã cho thành viên mới tự đăng ký tài khoản.
+                  Chưa có mã kích hoạt nào được tạo. Nhấn <strong>"Cấp Mã Kích Hoạt (MEC-XXXX)"</strong> để cấp mã cho thành viên mới vào thẳng CLB.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -1979,48 +2693,71 @@
           )}
 
           {/* Bộ lọc tìm kiếm danh sách tài khoản */}
-          <div className="glass-card rounded-2xl p-4 grid grid-cols-1 md:grid-cols-12 gap-3">
-            <div className="md:col-span-5">
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                placeholder="🔍 Tìm theo tên, lớp, username, mã MEC..."
-                className="w-full px-4 py-2.5 rounded-xl border border-purple-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-pink-500"
-              />
+          <div className="glass-card rounded-2xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {[
+                { id: 'all', label: `Tất cả (${db.members.length})` },
+                { id: 'active', label: `Đã kích hoạt (${db.members.filter(m => m.status !== 'pending').length})` },
+                { id: 'pending', label: `⏳ Chờ duyệt (${pendingMembers.length})` }
+              ].map(st => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setStatusView(st.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                    statusView === st.id
+                      ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow-sm'
+                      : 'bg-purple-50 text-purple-700 hover:bg-purple-100'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
             </div>
 
-            <div className="md:col-span-4">
-              <select
-                value={filterDept}
-                onChange={e => {
-                  setFilterDept(e.target.value);
-                  if (e.target.value !== 'events' && e.target.value !== 'all') setFilterSubTeam('all');
-                }}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-purple-200 text-sm bg-white font-semibold text-gray-700"
-              >
-                <option value="all">🏛️ Tất cả Ban (BCN & 5 Ban)</option>
-                {Object.values(ALL_DEPARTMENTS).map(d => (
-                  <option key={d.id} value={d.id}>
-                    {d.icon} {d.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+              <div className="md:col-span-5">
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  placeholder="🔍 Tìm theo tên, lớp, username, mã MEC..."
+                  className="w-full px-4 py-2.5 rounded-xl border border-purple-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-pink-500"
+                />
+              </div>
 
-            <div className="md:col-span-3">
-              <select
-                value={filterSubTeam}
-                onChange={e => {
-                  setFilterSubTeam(e.target.value);
-                  if (e.target.value !== 'all') setFilterDept('events');
-                }}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-purple-200 text-sm bg-white font-semibold text-gray-700"
-              >
-                <option value="all">🎯 Mảng SK-HC (Tất cả)</option>
-                <option value="photography">📸 Chụp hình</option>
-                <option value="operations">⚡ Chạy sự kiện</option>
-              </select>
+              <div className="md:col-span-4">
+                <select
+                  value={filterDept}
+                  onChange={e => {
+                    setFilterDept(e.target.value);
+                    if (e.target.value !== 'events' && e.target.value !== 'all') setFilterSubTeam('all');
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-purple-200 text-sm bg-white font-semibold text-gray-700"
+                >
+                  <option value="all">🏛️ Tất cả Ban (BCN & 5 Ban)</option>
+                  {Object.values(ALL_DEPARTMENTS).map(d => (
+                    <option key={d.id} value={d.id}>
+                      {d.icon} {d.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="md:col-span-3">
+                <select
+                  value={filterSubTeam}
+                  onChange={e => {
+                    setFilterSubTeam(e.target.value);
+                    if (e.target.value !== 'all') setFilterDept('events');
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-purple-200 text-sm bg-white font-semibold text-gray-700"
+                >
+                  <option value="all">🎯 Mảng SK-HC (Tất cả)</option>
+                  <option value="photography">📸 Chụp hình</option>
+                  <option value="operations">⚡ Chạy sự kiện</option>
+                </select>
+              </div>
             </div>
           </div>
 
@@ -2029,7 +2766,7 @@
             <div className="p-4 rounded-2xl bg-gradient-to-r from-pink-50 to-purple-50 border border-pink-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="text-xs text-gray-700">
                 <strong className="text-pink-700">🌱 Hệ thống đang ở trạng thái khởi tạo sạch:</strong> Hiện chỉ có tài khoản gốc{' '}
-                <code className="px-1.5 py-0.5 rounded bg-white border border-purple-200 font-bold text-purple-700">admin</code>. Hãy cấp mã kích hoạt hoặc thêm thành viên mới để xây dựng đội ngũ MEC!
+                <code className="px-1.5 py-0.5 rounded bg-white border border-purple-200 font-bold text-purple-700">admin</code>. Thành viên có thể tự đăng ký (nếu bật) hoặc nhận mã kích hoạt từ BCN!
               </div>
               {canManage && (
                 <button
@@ -2072,11 +2809,16 @@
                           <div className="flex items-center gap-3">
                             <MemberAvatar member={member} sizeClass="w-10 h-10 text-sm" />
                             <div>
-                              <div className="font-bold text-gray-900 flex items-center gap-1.5">
+                              <div className="font-bold text-gray-900 flex flex-wrap items-center gap-1.5">
                                 <span>{member.fullName}</span>
                                 {isRootAdmin && (
                                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 font-bold">
                                     Gốc
+                                  </span>
+                                )}
+                                {member.status === 'pending' && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
+                                    ⏳ Chờ duyệt
                                   </span>
                                 )}
                                 {member.status === 'locked' && (
@@ -2135,6 +2877,16 @@
 
                         {canManage && (
                           <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
+                            {member.status === 'pending' && (
+                              <button
+                                type="button"
+                                onClick={() => handleApprovePendingMember(member)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm"
+                              >
+                                ✅ Duyệt
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               onClick={() => {
@@ -2146,47 +2898,47 @@
                               Sửa
                             </button>
 
-                            {!isRootAdmin && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleLock(member)}
-                                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border ${
-                                    member.status === 'active'
-                                      ? 'bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200'
-                                      : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
-                                  }`}
-                                >
-                                  {member.status === 'active' ? 'Khóa' : 'Mở'}
-                                </button>
+                            {!isRootAdmin && member.status !== 'pending' && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleLock(member)}
+                                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border ${
+                                  member.status === 'active'
+                                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200'
+                                    : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                                }`}
+                              >
+                                {member.status === 'active' ? 'Khóa' : 'Mở'}
+                              </button>
+                            )}
 
-                                {confirmDeleteMemberId === member.id ? (
-                                  <span className="inline-flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteMember(member)}
-                                      className="px-2 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold"
-                                    >
-                                      Xác nhận xóa
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteMemberId(null)}
-                                      className="px-2 py-1.5 rounded-lg bg-gray-100 text-gray-600 text-xs font-bold"
-                                    >
-                                      Hủy
-                                    </button>
-                                  </span>
-                                ) : (
+                            {!isRootAdmin && (
+                              confirmDeleteMemberId === member.id ? (
+                                <span className="inline-flex items-center gap-1">
                                   <button
                                     type="button"
-                                    onClick={() => setConfirmDeleteMemberId(member.id)}
-                                    className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold border border-rose-200"
+                                    onClick={() => handleDeleteMember(member)}
+                                    className="px-2 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold"
                                   >
-                                    Xóa
+                                    Xác nhận xóa
                                   </button>
-                                )}
-                              </>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteMemberId(null)}
+                                    className="px-2 py-1.5 rounded-lg bg-gray-100 text-gray-600 text-xs font-bold"
+                                  >
+                                    Hủy
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteMemberId(member.id)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold border border-rose-200"
+                                >
+                                  Xóa
+                                </button>
+                              )
                             )}
                           </td>
                         )}
@@ -2227,7 +2979,7 @@
                       {createdCodeItem.code}
                     </div>
                     <p className="text-xs text-gray-500">
-                      Gửi mã này cho thành viên để nhập vào mục <strong>"Kích Hoạt Mã BCN Cấp"</strong> ngoài màn hình đăng nhập.
+                      Gửi mã này cho thành viên để nhập vào mục <strong>"Kích Hoạt Mã BCN"</strong> ngoài màn hình đăng nhập.
                     </p>
                     <div className="flex gap-2 pt-2">
                       <button
@@ -3294,10 +4046,15 @@
     function EvaluationPage({ currentUser, db, setDb, showToast }) {
       const canGrade = currentUser.role === 'admin' || currentUser.role === 'lead';
 
-      const [targetMemberId, setTargetMemberId] = useState(db.members[0]?.id || '');
+      const activeMembers = useMemo(
+        () => db.members.filter(m => m.status === 'active'),
+        [db.members]
+      );
+
+      const [targetMemberId, setTargetMemberId] = useState(activeMembers[0]?.id || '');
       const [activityTitle, setActivityTitle] = useState('');
-      const [attendance, setAttendance] = useState(22);
-      const [quality, setQuality] = useState(30);
+      const [attendance, setAttendance] = useState(25);
+      const [quality, setQuality] = useState(26);
       const [teamwork, setTeamwork] = useState(18);
       const [creativity, setCreativity] = useState(17);
       const [bonus, setBonus] = useState(0);
@@ -3308,10 +4065,10 @@
       const [confirmDeleteEvalId, setConfirmDeleteEvalId] = useState(null);
 
       useEffect(() => {
-        if (!db.members.some(m => m.id === targetMemberId) && db.members.length > 0) {
-          setTargetMemberId(db.members[0].id);
+        if (!activeMembers.some(m => m.id === targetMemberId) && activeMembers.length > 0) {
+          setTargetMemberId(activeMembers[0].id);
         }
-      }, [db.members, targetMemberId]);
+      }, [activeMembers, targetMemberId]);
 
       const rawTotal = Number(attendance) + Number(quality) + Number(teamwork) + Number(creativity) + Number(bonus);
       const clampedTotal = Math.max(0, Math.min(100, rawTotal));
@@ -3419,7 +4176,7 @@
                 ⭐ Phiếu Đánh Giá Hoạt Động
               </h3>
               <p className="text-xs text-gray-500 mb-4">
-                Chấm điểm chi tiết theo 4 tiêu chí chuyên môn của MEC
+                Chấm điểm chi tiết theo 4 tiêu chí chuyên môn của MEC (30 / 30 / 20 / 20)
               </p>
 
               <form onSubmit={handleGradeSubmit} className="space-y-4">
@@ -3430,7 +4187,7 @@
                     onChange={e => setTargetMemberId(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-purple-200 text-sm bg-white font-semibold"
                   >
-                    {db.members.map(m => (
+                    {activeMembers.map(m => (
                       <option key={m.id} value={m.id}>
                         {m.fullName} ({m.className}) — {ALL_DEPARTMENTS[m.department]?.shortName}
                         {m.subTeam === 'photography' ? ' [📸 Chụp hình]' : m.subTeam === 'operations' ? ' [⚡ Chạy SK]' : ''}
@@ -3461,23 +4218,23 @@
                 <div className="space-y-3 p-4 rounded-2xl bg-purple-50/70 border border-purple-100">
                   <div>
                     <div className="flex justify-between text-xs font-bold mb-1">
-                      <span className="text-gray-800">1. Chuyên cần & Đúng giờ (Tối đa 25đ)</span>
-                      <span className="text-pink-600">{attendance}/25đ</span>
+                      <span className="text-gray-800">1. Chuyên cần & Đúng giờ (Tối đa 30đ)</span>
+                      <span className="text-pink-600">{attendance}/30đ</span>
                     </div>
-                    <input type="range" min="0" max="25" value={attendance} onChange={e => setAttendance(e.target.value)} className="w-full accent-pink-500" />
+                    <input type="range" min="0" max="30" value={attendance} onChange={e => setAttendance(e.target.value)} className="w-full accent-pink-500" />
                   </div>
 
                   <div>
                     <div className="flex justify-between text-xs font-bold mb-1">
-                      <span className="text-gray-800">2. Chất lượng sản phẩm / Chuyên môn (Tối đa 35đ)</span>
-                      <span className="text-purple-700">{quality}/35đ</span>
+                      <span className="text-gray-800">2. Chất lượng công việc / Chuyên môn (Tối đa 30đ)</span>
+                      <span className="text-purple-700">{quality}/30đ</span>
                     </div>
-                    <input type="range" min="0" max="35" value={quality} onChange={e => setQuality(e.target.value)} className="w-full accent-purple-600" />
+                    <input type="range" min="0" max="30" value={quality} onChange={e => setQuality(e.target.value)} className="w-full accent-purple-600" />
                   </div>
 
                   <div>
                     <div className="flex justify-between text-xs font-bold mb-1">
-                      <span className="text-gray-800">3. Tinh thần phối hợp & Teamwork (Tối đa 20đ)</span>
+                      <span className="text-gray-800">3. Tinh thần đồng đội & Teamwork (Tối đa 20đ)</span>
                       <span className="text-pink-600">{teamwork}/20đ</span>
                     </div>
                     <input type="range" min="0" max="20" value={teamwork} onChange={e => setTeamwork(e.target.value)} className="w-full accent-pink-500" />
@@ -3614,8 +4371,8 @@
                         </div>
 
                         <div className="grid grid-cols-4 gap-1.5 text-[11px] bg-purple-50/70 p-2 rounded-xl text-center font-semibold text-gray-700 mb-2">
-                          <div>Chuyên cần: <strong>{ev.attendance}/25</strong></div>
-                          <div>Chuyên môn: <strong>{ev.quality}/35</strong></div>
+                          <div>Chuyên cần: <strong>{ev.attendance}/30</strong></div>
+                          <div>Chuyên môn: <strong>{ev.quality}/30</strong></div>
                           <div>Teamwork: <strong>{ev.teamwork}/20</strong></div>
                           <div>Sáng tạo: <strong>{ev.creativity}/20</strong></div>
                         </div>
@@ -3949,12 +4706,12 @@
           setPassError('Mật khẩu hiện tại chưa chính xác!');
           return;
         }
-        if (newPass.length < 3) {
+        if (newPass.trim().length < 3) {
           setPassError('Mật khẩu mới cần tối thiểu 3 ký tự!');
           return;
         }
         setPassError('');
-        onUpdateUser({ password: newPass });
+        onUpdateUser({ password: newPass.trim() });
         onClose();
       };
 
@@ -4193,7 +4950,7 @@
                 <div className="p-4 rounded-2xl bg-purple-50/70 border border-purple-200 space-y-2">
                   <div className="font-bold text-sm text-purple-900">📤 Sao Lưu Dữ Liệu CLB (.json)</div>
                   <p className="text-xs text-gray-600">
-                    Tải xuống toàn bộ danh sách thành viên, mã kích hoạt, sự kiện và lịch sử chấm điểm dưới dạng file JSON để lưu trữ an toàn.
+                    Tải xuống toàn bộ danh sách thành viên, mã kích hoạt, sự kiện và lịch sử chấm điểm dưới dạng file JSON để lưu trữ hoặc chia sẻ sang thiết bị khác.
                   </p>
                   <button
                     type="button"
@@ -4207,7 +4964,7 @@
                 <div className="p-4 rounded-2xl bg-pink-50/70 border border-pink-200 space-y-2">
                   <div className="font-bold text-sm text-pink-900">📥 Khôi Phục Dữ Liệu Từ File (.json)</div>
                   <p className="text-xs text-gray-600">
-                    Nhập lại file sao lưu JSON đã xuất trước đó để đồng bộ dữ liệu sang máy tính khác.
+                    Nhập lại file sao lưu JSON đã xuất trước đó để đồng bộ dữ liệu sang máy tính hoặc trình duyệt khác.
                   </p>
                   <input
                     ref={fileInputRef}
