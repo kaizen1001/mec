@@ -1,3 +1,8 @@
+
+
+
+Biểu tượng HTML
+index1-v5
 <!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -124,8 +129,111 @@
     const LEGACY_STORAGE_KEY = 'MEC_CHE_GUEVARA_CLUB_DB_V1';
     const FIREBASE_CONFIG_KEY = 'MEC_FIREBASE_CONFIG_V1';
     const FIREBASE_DB_PATH = 'mec_che_guevara_club/database';
+    const PASSWORD_HASH_PREFIX = 'sha256$';
+    const PASSWORD_HASH_SALT = 'MEC_CHE_GUEVARA_2026_AUTH_SALT::';
 
-    // Cấu hình Firebase mặc định (có thể dán trực tiếp tại đây hoặc nhập trên giao diện web mục Dữ Liệu)
+    // Hàm băm SHA-256 thuần JS (chạy đồng bộ trên mọi trình duyệt kể cả file:// hoặc HTTP/HTTPS)
+    function sha256HexSync(asciiInput) {
+      const str = unescape(encodeURIComponent(String(asciiInput)));
+      const rightRotate = (value, amount) => (value >>> amount) | (value << (32 - amount));
+      const mathPow = Math.pow;
+      const maxWord = mathPow(2, 32);
+      let result = '';
+      const words = [];
+      const asciiBitLength = str.length * 8;
+
+      const hash = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+      ];
+      const k = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+      ];
+
+      for (let i = 0; i < str.length; i++) {
+        words[i >> 2] |= str.charCodeAt(i) << ((3 - (i % 4)) * 8);
+      }
+      words[asciiBitLength >> 5] |= 0x80 << (24 - (asciiBitLength % 32));
+      words[(((asciiBitLength + 64) >> 9) << 4) + 15] = asciiBitLength;
+
+      for (let j = 0; j < words.length; j += 16) {
+        const w = words.slice(j, j + 16);
+        const oldHash = hash.slice(0);
+
+        for (let i = 0; i < 64; i++) {
+          if (i >= 16) {
+            const w15 = w[i - 15];
+            const w2 = w[i - 2];
+            const s0 = rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3);
+            const s1 = rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10);
+            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+          }
+          const a = hash[0], b = hash[1], c = hash[2], d = hash[3];
+          const e = hash[4], f = hash[5], g = hash[6], h = hash[7];
+          const S1 = rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25);
+          const ch = (e & f) ^ (~e & g);
+          const temp1 = (h + S1 + ch + k[i] + w[i]) | 0;
+          const S0 = rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22);
+          const maj = (a & b) ^ (a & c) ^ (b & c);
+          const temp2 = (S0 + maj) | 0;
+
+          hash[7] = g;
+          hash[6] = f;
+          hash[5] = e;
+          hash[4] = (d + temp1) | 0;
+          hash[3] = c;
+          hash[2] = b;
+          hash[1] = a;
+          hash[0] = (temp1 + temp2) | 0;
+        }
+
+        for (let i = 0; i < 8; i++) {
+          hash[i] = (hash[i] + oldHash[i]) | 0;
+        }
+      }
+
+      for (let i = 0; i < 8; i++) {
+        for (let j = 3; j >= 0; j--) {
+          const b = (hash[i] >> (j * 8)) & 255;
+          result += (b < 16 ? '0' : '') + b.toString(16);
+        }
+      }
+      return result;
+    }
+
+    function isPasswordHashed(val) {
+      return (
+        typeof val === 'string' &&
+        val.startsWith(PASSWORD_HASH_PREFIX) &&
+        val.length === PASSWORD_HASH_PREFIX.length + 64
+      );
+    }
+
+    function hashPassword(plain) {
+      const str = String(plain ?? '');
+      if (isPasswordHashed(str)) return str;
+      return PASSWORD_HASH_PREFIX + sha256HexSync(PASSWORD_HASH_SALT + str);
+    }
+
+    function verifyPassword(plainInput, storedPassword) {
+      if (!storedPassword) return false;
+      const raw = String(plainInput ?? '');
+      const trimmed = raw.trim();
+      if (isPasswordHashed(storedPassword)) {
+        return hashPassword(raw) === storedPassword || hashPassword(trimmed) === storedPassword;
+      }
+      // Tương thích ngược với dữ liệu cũ lưu mật khẩu chưa băm
+      return storedPassword === raw || storedPassword === trimmed;
+    }
+
+    // Cấu hình Firebase mặc định (dán firebaseConfig của bạn vào đây để mọi thiết bị tự động kết nối)
     const DEFAULT_FIREBASE_CONFIG = {
       apiKey: "",
       authDomain: "",
@@ -137,6 +245,29 @@
     };
 
     function getSavedFirebaseConfig() {
+      // 1. Hỗ trợ nhận cấu hình qua link kết nối nhanh (?fb=... hoặc #fb=...) trên điện thoại/trình duyệt mới
+      try {
+        const searchParams = new URLSearchParams(window.location.search);
+        let encodedFb = searchParams.get('fb');
+        if (!encodedFb && window.location.hash && window.location.hash.includes('fb=')) {
+          const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+          encodedFb = hashParams.get('fb');
+        }
+        if (encodedFb) {
+          const decodedJson = decodeURIComponent(escape(atob(encodedFb)));
+          const parsedFromUrl = JSON.parse(decodedJson);
+          if (parsedFromUrl && parsedFromUrl.databaseURL) {
+            localStorage.setItem(FIREBASE_CONFIG_KEY, JSON.stringify(parsedFromUrl));
+            if (window.history && window.history.replaceState) {
+              const cleanUrl = window.location.origin + window.location.pathname;
+              window.history.replaceState({}, document.title, cleanUrl);
+            }
+            return parsedFromUrl;
+          }
+        }
+      } catch (e) {}
+
+      // 2. Đọc cấu hình đã lưu trong localStorage của trình duyệt
       try {
         const raw = localStorage.getItem(FIREBASE_CONFIG_KEY);
         if (raw) {
@@ -144,6 +275,8 @@
           if (parsed && parsed.databaseURL) return parsed;
         }
       } catch (e) {}
+
+      // 3. Dùng cấu hình mặc định gắn sẵn trong file HTML
       return DEFAULT_FIREBASE_CONFIG.databaseURL ? DEFAULT_FIREBASE_CONFIG : null;
     }
 
@@ -350,7 +483,7 @@
       id: 'admin-root',
       memberCode: 'MEC-001',
       username: 'admin',
-      password: 'admin',
+      password: hashPassword('admin'),
       fullName: 'Quản trị viên tối cao MEC',
       className: 'Hệ Thống MEC',
       department: 'bcn',
@@ -373,15 +506,19 @@
     };
 
     function normalizeMembersWithRoot(rawMembers) {
-      const list = Array.isArray(rawMembers) ? rawMembers : [];
+      const list = (Array.isArray(rawMembers) ? rawMembers : []).map(m => ({
+        ...m,
+        password: m && m.password ? hashPassword(m.password) : hashPassword('123456')
+      }));
       const hasRoot = list.some(m => m.id === 'admin-root');
       if (!hasRoot) {
-        return [DEFAULT_ADMIN_ACCOUNT, ...list];
+        return [{ ...DEFAULT_ADMIN_ACCOUNT, password: hashPassword('admin') }, ...list];
       }
       return list.map(m =>
         m.id === 'admin-root'
           ? {
               ...m,
+              password: hashPassword(m.password || 'admin'),
               role: 'superadmin',
               roleTitle: m.roleTitle === 'Ban Chủ Nhiệm CLB' || !m.roleTitle ? 'Quản trị viên tối cao' : m.roleTitle
             }
@@ -520,6 +657,7 @@
       const [loginUsername, setLoginUsername] = useState('');
       const [loginPassword, setLoginPassword] = useState('');
       const [loginHint, setLoginHint] = useState(null); // { type: 'code' | 'pending' | 'notfound', value?: string }
+      const [authLoading, setAuthLoading] = useState(false);
 
       // Self-Registration form states (Tự đăng ký chờ BCN duyệt)
       const [regFullName, setRegFullName] = useState('');
@@ -606,6 +744,65 @@
         }
       };
 
+      // Hàm truy vấn trực tiếp snapshot mới nhất từ Firebase Realtime Database
+      const fetchLatestCloudState = async () => {
+        const activeRef = fbRef || initFirebaseRef(getSavedFirebaseConfig());
+        if (!activeRef) {
+          return { connected: false, ref: null, data: db };
+        }
+        try {
+          const snapshot = await Promise.race([
+            activeRef.once('value'),
+            new Promise((_, reject) =>
+              setTimeout(() => reject(new Error('Quá thời gian phản hồi từ Firebase (8s)')), 8000)
+            )
+          ]);
+          const remote = snapshot.val();
+          setFbStatus('connected');
+
+          if (remote && Array.isArray(remote.members) && remote.members.length > 0) {
+            const hadPlainPassword = remote.members.some(m => m && m.password && !isPasswordHashed(m.password));
+            const normalizedMembers = normalizeMembersWithRoot(remote.members);
+            const mergedState = {
+              members: normalizedMembers,
+              activationCodes: Array.isArray(remote.activationCodes) ? remote.activationCodes : [],
+              events: Array.isArray(remote.events) ? remote.events : [],
+              evaluations: Array.isArray(remote.evaluations) ? remote.evaluations : [],
+              settings: {
+                allowSelfRegister:
+                  typeof remote.settings?.allowSelfRegister === 'boolean'
+                    ? remote.settings.allowSelfRegister
+                    : true
+              },
+              currentUserId: db.currentUserId
+            };
+
+            // Tự động nâng cấp mật khẩu cũ chưa băm trên Firebase sang SHA-256
+            if (hadPlainPassword) {
+              activeRef
+                .update({
+                  members: normalizedMembers,
+                  updatedAt: new Date().toISOString()
+                })
+                .catch(err => console.error('Lỗi cập nhật mã hóa mật khẩu lên Firebase:', err));
+            }
+
+            isRemoteSyncingRef.current = true;
+            setDb(prev => ({
+              ...mergedState,
+              currentUserId: prev.currentUserId
+            }));
+            return { connected: true, ref: activeRef, data: mergedState };
+          }
+
+          return { connected: true, ref: activeRef, data: db };
+        } catch (err) {
+          console.error('Lỗi truy vấn trực tiếp Firebase:', err);
+          setFbStatus('error');
+          return { connected: false, ref: activeRef, data: db, error: err };
+        }
+      };
+
       // Lắng nghe dữ liệu Real-time từ Firebase Realtime Database
       useEffect(() => {
         if (!fbRef) {
@@ -617,8 +814,9 @@
         const handleValue = (snapshot) => {
           const remote = snapshot.val();
           if (remote && Array.isArray(remote.members) && remote.members.length > 0) {
-            isRemoteSyncingRef.current = true;
+            const hadPlainPassword = remote.members.some(m => m && m.password && !isPasswordHashed(m.password));
             const members = normalizeMembersWithRoot(remote.members);
+            isRemoteSyncingRef.current = true;
             setDb(prev => ({
               members,
               activationCodes: Array.isArray(remote.activationCodes) ? remote.activationCodes : [],
@@ -632,10 +830,15 @@
               },
               currentUserId: prev.currentUserId
             }));
-          } else {
-            // Đẩy dữ liệu hiện tại lên Firebase nếu trên cloud chưa có dữ liệu
+            if (hadPlainPassword) {
+              fbRef
+                .update({ members, updatedAt: new Date().toISOString() })
+                .catch(err => console.error('Lỗi mã hóa lại mật khẩu cũ trên Firebase:', err));
+            }
+          } else if (!snapshot.exists()) {
+            // Chỉ khởi tạo dữ liệu mặc định lên Firebase khi nhánh trên cloud hoàn toàn trống
             const payload = {
-              members: db.members,
+              members: normalizeMembersWithRoot(db.members),
               activationCodes: db.activationCodes,
               events: db.events,
               evaluations: db.evaluations,
@@ -679,7 +882,7 @@
             updatedAt: new Date().toISOString()
           };
           fbRef
-            .set(cloudPayload)
+            .update(cloudPayload)
             .then(() => setFbStatus('connected'))
             .catch(err => {
               console.error('Lỗi ghi Firebase:', err);
@@ -874,73 +1077,106 @@
       /* ===================================================================
          5. XỬ LÝ ĐĂNG NHẬP, TỰ ĐĂNG KÝ CHỜ DUYỆT & KÍCH HOẠT MÃ BCN CẤP
          =================================================================== */
-      const handleLogin = (e) => {
+      const handleLogin = async (e) => {
         e.preventDefault();
+        if (authLoading) return;
         setLoginHint(null);
         const rawInput = loginUsername.trim();
         const u = normalizeUsername(rawInput);
         const possibleCode = normalizeActivationCode(rawInput);
 
-        // Kiểm tra xem người dùng có nhập nhầm Mã kích hoạt (MEC-XXXX) vào ô Đăng nhập không
-        const matchedCode = db.activationCodes.find(
-          c => normalizeActivationCode(c.code) === possibleCode
-        );
-        if (matchedCode) {
-          setLoginHint({ type: 'code', value: matchedCode.code, used: matchedCode.used });
-          showToast(
-            matchedCode.used
-              ? `Mã ${matchedCode.code} đã được dùng để kích hoạt tài khoản trước đó. Hãy đăng nhập bằng tên đăng nhập của bạn!`
-              : `Bạn đang nhập Mã kích hoạt (${matchedCode.code})! Hãy chuyển sang tab "Kích Hoạt Mã BCN Cấp" để tạo tài khoản.`,
-            'info'
+        setAuthLoading(true);
+        try {
+          // Truy vấn trực tiếp dữ liệu mới nhất từ Firebase Realtime Database trước khi đối chiếu
+          const cloudRes = await fetchLatestCloudState();
+          const latestDb = cloudRes.data || db;
+          const latestMembers = latestDb.members || [];
+          const latestCodes = latestDb.activationCodes || [];
+
+          // Kiểm tra xem người dùng có nhập nhầm Mã kích hoạt (MEC-XXXX) vào ô Đăng nhập không
+          const matchedCode = latestCodes.find(
+            c => normalizeActivationCode(c.code) === possibleCode
           );
-          return;
-        }
+          if (matchedCode) {
+            setLoginHint({ type: 'code', value: matchedCode.code, used: matchedCode.used });
+            showToast(
+              matchedCode.used
+                ? `Mã ${matchedCode.code} đã được dùng để kích hoạt tài khoản trước đó. Hãy đăng nhập bằng tên đăng nhập của bạn!`
+                : `Bạn đang nhập Mã kích hoạt (${matchedCode.code})! Hãy chuyển sang tab "Kích Hoạt Mã BCN Cấp" để tạo tài khoản.`,
+              'info'
+            );
+            return;
+          }
 
-        const found = db.members.find(
-          m => normalizeUsername(m.username) === u || String(m.memberCode || '').trim().toUpperCase() === rawInput.toUpperCase()
-        );
+          const found = latestMembers.find(
+            m =>
+              normalizeUsername(m.username) === u ||
+              String(m.memberCode || '').trim().toUpperCase() === rawInput.toUpperCase()
+          );
 
-        if (!found) {
-          setLoginHint({ type: 'notfound' });
-          showToast('Tài khoản không tồn tại trên trình duyệt này. Vui lòng kiểm tra lại hoặc đăng ký/kích hoạt mã!', 'error');
-          return;
-        }
-        if (found.password !== loginPassword && found.password !== loginPassword.trim()) {
-          showToast('Mật khẩu chưa chính xác! Vui lòng kiểm tra lại (lưu ý chữ hoa/thường).', 'error');
-          return;
-        }
-        if (found.status === 'pending') {
-          setLoginHint({ type: 'pending', name: found.fullName });
-          showToast('Tài khoản của bạn đang chờ Ban Chủ Nhiệm phê duyệt!', 'info');
-          return;
-        }
-        if (found.status === 'locked') {
-          showToast('Tài khoản này đang bị Ban Chủ Nhiệm tạm khóa.', 'error');
-          return;
-        }
+          if (!found) {
+            setLoginHint({ type: 'notfound' });
+            showToast(
+              cloudRes.connected
+                ? 'Tài khoản không tồn tại trên hệ thống Firebase MEC! Vui lòng kiểm tra lại tên đăng nhập hoặc đăng ký/kích hoạt mã.'
+                : 'Không tìm thấy tài khoản trên thiết bị này (chưa kết nối Firebase Cloud). Hãy kiểm tra cấu hình Firebase hoặc đăng ký/kích hoạt mã!',
+              'error'
+            );
+            return;
+          }
 
-        setDb(prev => ({ ...prev, currentUserId: found.id }));
-        setLoginUsername('');
-        setLoginPassword('');
-        setLoginHint(null);
-        setActiveTab('dashboard');
-        showToast(`Chào mừng ${found.fullName} đến với hệ thống MEC!`, 'success');
+          if (!verifyPassword(loginPassword, found.password)) {
+            showToast('Mật khẩu chưa chính xác! Vui lòng kiểm tra lại (lưu ý chữ hoa/thường).', 'error');
+            return;
+          }
+
+          if (found.status === 'pending') {
+            setLoginHint({ type: 'pending', name: found.fullName });
+            showToast('Tài khoản của bạn đang chờ Ban Chủ Nhiệm phê duyệt!', 'info');
+            return;
+          }
+          if (found.status === 'locked') {
+            showToast('Tài khoản này đang bị Ban Chủ Nhiệm tạm khóa.', 'error');
+            return;
+          }
+
+          // Nếu mật khẩu trên Firebase còn dạng cũ chưa băm, tự động mã hóa SHA-256 và cập nhật lại
+          const hashedPwd = hashPassword(loginPassword.trim());
+          const finalMembers =
+            found.password !== hashedPwd
+              ? latestMembers.map(m => (m.id === found.id ? { ...m, password: hashedPwd } : m))
+              : latestMembers;
+
+          if (cloudRes.connected && cloudRes.ref && found.password !== hashedPwd) {
+            await cloudRes.ref.update({
+              members: finalMembers,
+              updatedAt: new Date().toISOString()
+            });
+          }
+
+          setDb(prev => ({
+            ...prev,
+            ...latestDb,
+            members: finalMembers,
+            currentUserId: found.id
+          }));
+          setLoginUsername('');
+          setLoginPassword('');
+          setLoginHint(null);
+          setActiveTab('dashboard');
+          showToast(`Chào mừng ${found.fullName} đến với hệ thống MEC!`, 'success');
+        } finally {
+          setAuthLoading(false);
+        }
       };
 
-      // Xử lý thành viên tự đăng ký tài khoản (chờ BCN duyệt)
-      const handleSelfRegister = (e) => {
+      // Xử lý thành viên tự đăng ký tài khoản (chờ BCN duyệt) — đồng bộ trực tiếp lên Firebase
+      const handleSelfRegister = async (e) => {
         e.preventDefault();
-        if (!db.settings?.allowSelfRegister) {
-          showToast('Tính năng tự đăng ký hiện đang tạm đóng bởi Ban Chủ Nhiệm.', 'error');
-          return;
-        }
+        if (authLoading) return;
         const cleanUser = normalizeUsername(regUsername);
         if (cleanUser.length < 3) {
           showToast('Tên đăng nhập cần tối thiểu 3 ký tự (không dấu, không khoảng trắng).', 'error');
-          return;
-        }
-        if (db.members.some(m => normalizeUsername(m.username) === cleanUser)) {
-          showToast('Tên đăng nhập này đã được sử dụng, vui lòng chọn tên khác!', 'error');
           return;
         }
         if (regPassword.trim().length < 3) {
@@ -952,71 +1188,109 @@
           return;
         }
 
-        const nextCode = getNextMemberCode(db.members);
-        const subTeamVal = regDept === 'events' ? regSubTeam : null;
-        const newPendingMember = {
-          id: 'mec-' + Date.now(),
-          memberCode: nextCode,
-          username: cleanUser,
-          password: regPassword.trim(),
-          fullName: regFullName.trim(),
-          className: regClassName.trim(),
-          department: regDept,
-          subTeam: subTeamVal,
-          role: 'member',
-          roleTitle:
-            subTeamVal === 'photography'
-              ? 'Thành viên Chụp hình'
-              : subTeamVal === 'operations'
-              ? 'Thành viên Chạy sự kiện'
-              : 'Thành viên chính thức',
-          totalPoints: 0,
-          avgScore: 0,
-          evalCount: 0,
-          eventsCount: 0,
-          phone: regContact.trim(),
-          email: '',
-          socialLink: regContact.trim(),
-          bio:
-            regBio.trim() ||
-            `Đăng ký gia nhập ${ALL_DEPARTMENTS[regDept]?.name} - MEC THPT Chê Ghê-va-ra.`,
-          avatarGrad: AVATAR_GRADIENTS[db.members.length % AVATAR_GRADIENTS.length],
-          avatarIcon:
-            subTeamVal === 'photography'
-              ? '📸'
-              : subTeamVal === 'operations'
-              ? '⚡'
-              : ALL_DEPARTMENTS[regDept]?.icon || '✨',
-          avatarUrl: '',
-          status: 'pending',
-          registrationSource: 'self',
-          createdAt: new Date().toLocaleDateString('vi-VN')
-        };
+        setAuthLoading(true);
+        try {
+          const cloudRes = await fetchLatestCloudState();
+          const latestDb = cloudRes.data || db;
+          if (!latestDb.settings?.allowSelfRegister) {
+            showToast('Tính năng tự đăng ký hiện đang tạm đóng bởi Ban Chủ Nhiệm.', 'error');
+            return;
+          }
+          if ((latestDb.members || []).some(m => normalizeUsername(m.username) === cleanUser)) {
+            showToast('Tên đăng nhập này đã được sử dụng, vui lòng chọn tên khác!', 'error');
+            return;
+          }
 
-        setDb(prev => ({
-          ...prev,
-          members: [...prev.members, newPendingMember]
-        }));
+          const latestMembers = latestDb.members || [];
+          const nextCode = getNextMemberCode(latestMembers);
+          const subTeamVal = regDept === 'events' ? regSubTeam : null;
+          const newPendingMember = {
+            id: 'mec-' + Date.now(),
+            memberCode: nextCode,
+            username: cleanUser,
+            password: hashPassword(regPassword.trim()),
+            fullName: regFullName.trim(),
+            className: regClassName.trim(),
+            department: regDept,
+            subTeam: subTeamVal,
+            role: 'member',
+            roleTitle:
+              subTeamVal === 'photography'
+                ? 'Thành viên Chụp hình'
+                : subTeamVal === 'operations'
+                ? 'Thành viên Chạy sự kiện'
+                : 'Thành viên chính thức',
+            totalPoints: 0,
+            avgScore: 0,
+            evalCount: 0,
+            eventsCount: 0,
+            phone: regContact.trim(),
+            email: '',
+            socialLink: regContact.trim(),
+            bio:
+              regBio.trim() ||
+              `Đăng ký gia nhập ${ALL_DEPARTMENTS[regDept]?.name} - MEC THPT Chê Ghê-va-ra.`,
+            avatarGrad: AVATAR_GRADIENTS[latestMembers.length % AVATAR_GRADIENTS.length],
+            avatarIcon:
+              subTeamVal === 'photography'
+                ? '📸'
+                : subTeamVal === 'operations'
+                ? '⚡'
+                : ALL_DEPARTMENTS[regDept]?.icon || '✨',
+            avatarUrl: '',
+            status: 'pending',
+            registrationSource: 'self',
+            createdAt: new Date().toLocaleDateString('vi-VN')
+          };
 
-        setPendingSuccessInfo({
-          fullName: newPendingMember.fullName,
-          username: newPendingMember.username,
-          departmentName: ALL_DEPARTMENTS[regDept]?.name,
-          subTeamLabel:
-            subTeamVal === 'photography'
-              ? '📸 Chụp hình'
-              : subTeamVal === 'operations'
-              ? '⚡ Chạy sự kiện'
-              : null
-        });
+          const updatedMembers = [...latestMembers, newPendingMember];
 
-        setRegFullName('');
-        setRegClassName('');
-        setRegUsername('');
-        setRegPassword('');
-        setRegContact('');
-        setRegBio('');
-        showToast('Đã gửi yêu cầu đăng ký! Vui lòng chờ Ban Chủ Nhiệm phê duyệt.', 'success');
+          if (cloudRes.connected && cloudRes.ref) {
+            try {
+              await cloudRes.ref.update({
+                members: updatedMembers,
+                updatedAt: new Date().toISOString()
+              });
+            } catch (writeErr) {
+              console.error('Lỗi ghi tài khoản đăng ký lên Firebase:', writeErr);
+              showToast('Không thể lưu tài khoản lên Firebase (kiểm tra Rules Realtime Database)!', 'error');
+              return;
+            }
+          }
+
+          setDb(prev => ({
+            ...prev,
+            ...latestDb,
+            members: updatedMembers
+          }));
+
+          setPendingSuccessInfo({
+            fullName: newPendingMember.fullName,
+            username: newPendingMember.username,
+            departmentName: ALL_DEPARTMENTS[regDept]?.name,
+            subTeamLabel:
+              subTeamVal === 'photography'
+                ? '📸 Chụp hình'
+                : subTeamVal === 'operations'
+                ? '⚡ Chạy sự kiện'
+                : null
+          });
+
+          setRegFullName('');
+          setRegClassName('');
+          setRegUsername('');
+          setRegPassword('');
+          setRegContact('');
+          setRegBio('');
+          showToast(
+            cloudRes.connected
+              ? 'Đã gửi đăng ký & đồng bộ lên Firebase! Vui lòng chờ Ban Chủ Nhiệm phê duyệt.'
+              : 'Đã lưu yêu cầu đăng ký cục bộ! Vui lòng chờ Ban Chủ Nhiệm phê duyệt.',
+            'success'
+          );
+        } finally {
+          setAuthLoading(false);
+        }
       };
 
       // Tìm thông tin mã kích hoạt theo thời gian thực khi thành viên nhập mã
@@ -1026,28 +1300,13 @@
         return db.activationCodes.find(c => normalizeActivationCode(c.code) === clean) || null;
       }, [actCode, db.activationCodes]);
 
-      const handleActivateMember = (e) => {
+      const handleActivateMember = async (e) => {
         e.preventDefault();
+        if (authLoading) return;
         const cleanCode = normalizeActivationCode(actCode);
-        const codeObj = db.activationCodes.find(c => normalizeActivationCode(c.code) === cleanCode);
-        if (!codeObj) {
-          showToast(
-            `Không tìm thấy mã "${cleanCode}". Lưu ý: Mã BCN cấp phải được tạo trên cùng trình duyệt hoặc khôi phục từ file dữ liệu CLB!`,
-            'error'
-          );
-          return;
-        }
-        if (codeObj.used) {
-          showToast(`Mã ${codeObj.code} đã được sử dụng trước đó bởi ${codeObj.activatedBy || 'thành viên khác'}!`, 'error');
-          return;
-        }
         const cleanUser = normalizeUsername(actUsername);
         if (cleanUser.length < 3) {
           showToast('Tên đăng nhập cần tối thiểu 3 ký tự (không dấu, không khoảng trắng).', 'error');
-          return;
-        }
-        if (db.members.some(m => normalizeUsername(m.username) === cleanUser)) {
-          showToast('Tên đăng nhập này đã tồn tại, hãy chọn tên khác.', 'error');
           return;
         }
         if (actPassword.trim().length < 3) {
@@ -1059,79 +1318,122 @@
           return;
         }
 
-        const nextMemberCode = getNextMemberCode(db.members);
-        const newMemberId = 'mec-' + Date.now();
-        const newMember = {
-          id: newMemberId,
-          memberCode: nextMemberCode,
-          username: cleanUser,
-          password: actPassword.trim(),
-          fullName: actFullName.trim(),
-          className: actClassName.trim(),
-          department: codeObj.department,
-          subTeam: codeObj.department === 'events' ? (codeObj.subTeam || 'operations') : null,
-          role: codeObj.role || 'member',
-          roleTitle:
-            codeObj.roleTitle ||
-            (codeObj.role === 'superadmin'
-              ? 'Quản trị viên tối cao'
-              : codeObj.role === 'admin'
-              ? 'Ban Chủ Nhiệm CLB'
-              : codeObj.role === 'lead'
-              ? `Trưởng ${ALL_DEPARTMENTS[codeObj.department]?.name}`
-              : codeObj.subTeam === 'photography'
-              ? 'Thành viên Chụp hình'
-              : codeObj.subTeam === 'operations'
-              ? 'Thành viên Chạy sự kiện'
-              : 'Thành viên chính thức'),
-          totalPoints: 0,
-          avgScore: 0,
-          evalCount: 0,
-          eventsCount: 0,
-          phone: actContact.trim(),
-          email: '',
-          socialLink: actContact.trim(),
-          bio: `Thành viên ${ALL_DEPARTMENTS[codeObj.department]?.name} - MEC THPT Chê Ghê-va-ra.`,
-          avatarGrad: AVATAR_GRADIENTS[db.members.length % AVATAR_GRADIENTS.length],
-          avatarIcon:
-            codeObj.subTeam === 'photography'
-              ? '📸'
-              : codeObj.subTeam === 'operations'
-              ? '⚡'
-              : ALL_DEPARTMENTS[codeObj.department]?.icon || '✨',
-          avatarUrl: '',
-          status: 'active',
-          registrationSource: 'code',
-          createdAt: new Date().toLocaleDateString('vi-VN')
-        };
+        setAuthLoading(true);
+        try {
+          const cloudRes = await fetchLatestCloudState();
+          const latestDb = cloudRes.data || db;
+          const latestCodes = latestDb.activationCodes || [];
+          const latestMembers = latestDb.members || [];
 
-        const updatedCodes = db.activationCodes.map(c =>
-          c.code === codeObj.code
-            ? {
-                ...c,
-                used: true,
-                activatedBy: `${newMember.fullName} (${newMember.className})`,
-                activatedAt: new Date().toLocaleDateString('vi-VN')
-              }
-            : c
-        );
-        const updatedMembers = [...db.members, newMember];
+          const codeObj = latestCodes.find(c => normalizeActivationCode(c.code) === cleanCode);
+          if (!codeObj) {
+            showToast(
+              cloudRes.connected
+                ? `Không tìm thấy mã "${cleanCode}" trên hệ thống Firebase MEC. Vui lòng kiểm tra lại với Ban Chủ Nhiệm!`
+                : `Không tìm thấy mã "${cleanCode}". Thiết bị này chưa kết nối Firebase Cloud nên chưa tải được danh sách mã BCN cấp!`,
+              'error'
+            );
+            return;
+          }
+          if (codeObj.used) {
+            showToast(`Mã ${codeObj.code} đã được sử dụng trước đó bởi ${codeObj.activatedBy || 'thành viên khác'}!`, 'error');
+            return;
+          }
+          if (latestMembers.some(m => normalizeUsername(m.username) === cleanUser)) {
+            showToast('Tên đăng nhập này đã tồn tại, hãy chọn tên khác.', 'error');
+            return;
+          }
 
-        setDb({
-          ...db,
-          members: updatedMembers,
-          activationCodes: updatedCodes,
-          currentUserId: newMemberId
-        });
+          const nextMemberCode = getNextMemberCode(latestMembers);
+          const newMemberId = 'mec-' + Date.now();
+          const newMember = {
+            id: newMemberId,
+            memberCode: nextMemberCode,
+            username: cleanUser,
+            password: hashPassword(actPassword.trim()),
+            fullName: actFullName.trim(),
+            className: actClassName.trim(),
+            department: codeObj.department,
+            subTeam: codeObj.department === 'events' ? (codeObj.subTeam || 'operations') : null,
+            role: codeObj.role || 'member',
+            roleTitle:
+              codeObj.roleTitle ||
+              (codeObj.role === 'superadmin'
+                ? 'Quản trị viên tối cao'
+                : codeObj.role === 'admin'
+                ? 'Ban Chủ Nhiệm CLB'
+                : codeObj.role === 'lead'
+                ? `Trưởng ${ALL_DEPARTMENTS[codeObj.department]?.name}`
+                : codeObj.subTeam === 'photography'
+                ? 'Thành viên Chụp hình'
+                : codeObj.subTeam === 'operations'
+                ? 'Thành viên Chạy sự kiện'
+                : 'Thành viên chính thức'),
+            totalPoints: 0,
+            avgScore: 0,
+            evalCount: 0,
+            eventsCount: 0,
+            phone: actContact.trim(),
+            email: '',
+            socialLink: actContact.trim(),
+            bio: `Thành viên ${ALL_DEPARTMENTS[codeObj.department]?.name} - MEC THPT Chê Ghê-va-ra.`,
+            avatarGrad: AVATAR_GRADIENTS[latestMembers.length % AVATAR_GRADIENTS.length],
+            avatarIcon:
+              codeObj.subTeam === 'photography'
+                ? '📸'
+                : codeObj.subTeam === 'operations'
+                ? '⚡'
+                : ALL_DEPARTMENTS[codeObj.department]?.icon || '✨',
+            avatarUrl: '',
+            status: 'active',
+            registrationSource: 'code',
+            createdAt: new Date().toLocaleDateString('vi-VN')
+          };
 
-        setActCode('');
-        setActUsername('');
-        setActPassword('');
-        setActFullName('');
-        setActClassName('');
-        setActContact('');
-        setActiveTab('dashboard');
-        showToast(`Kích hoạt thành công! Chào mừng ${newMember.fullName} gia nhập MEC!`, 'success');
+          const updatedCodes = latestCodes.map(c =>
+            c.code === codeObj.code
+              ? {
+                  ...c,
+                  used: true,
+                  activatedBy: `${newMember.fullName} (${newMember.className})`,
+                  activatedAt: new Date().toLocaleDateString('vi-VN')
+                }
+              : c
+          );
+          const updatedMembers = [...latestMembers, newMember];
+
+          if (cloudRes.connected && cloudRes.ref) {
+            try {
+              await cloudRes.ref.update({
+                members: updatedMembers,
+                activationCodes: updatedCodes,
+                updatedAt: new Date().toISOString()
+              });
+            } catch (writeErr) {
+              console.error('Lỗi ghi dữ liệu kích hoạt lên Firebase:', writeErr);
+              showToast('Không thể lưu kích hoạt lên Firebase (kiểm tra Rules Realtime Database)!', 'error');
+              return;
+            }
+          }
+
+          setDb({
+            ...latestDb,
+            members: updatedMembers,
+            activationCodes: updatedCodes,
+            currentUserId: newMemberId
+          });
+
+          setActCode('');
+          setActUsername('');
+          setActPassword('');
+          setActFullName('');
+          setActClassName('');
+          setActContact('');
+          setActiveTab('dashboard');
+          showToast(`Kích hoạt thành công! Chào mừng ${newMember.fullName} gia nhập MEC!`, 'success');
+        } finally {
+          setAuthLoading(false);
+        }
       };
 
       /* ===================================================================
@@ -1197,6 +1499,30 @@
 
               {/* Cột phải: Form Đăng nhập / Tự đăng ký / Kích hoạt mã */}
               <div className="lg:col-span-7 p-6 sm:p-9 bg-white/95 flex flex-col justify-center">
+                {/* Thanh trạng thái đồng bộ Firebase Cloud */}
+                <div className="flex items-center justify-between gap-2 mb-3 px-3 py-1.5 rounded-xl bg-gray-50 border border-gray-200/80 text-[11px]">
+                  <span className="font-semibold text-gray-600">Đồng bộ dữ liệu CLB:</span>
+                  <span
+                    className={`font-extrabold ${
+                      fbStatus === 'connected'
+                        ? 'text-emerald-600'
+                        : fbStatus === 'connecting'
+                        ? 'text-amber-600'
+                        : fbStatus === 'error'
+                        ? 'text-rose-600'
+                        : 'text-gray-500'
+                    }`}
+                  >
+                    {fbStatus === 'connected'
+                      ? '🟢 Firebase Cloud Đã Kết Nối'
+                      : fbStatus === 'connecting'
+                      ? '🟡 Đang kết nối Firebase...'
+                      : fbStatus === 'error'
+                      ? '🔴 Lỗi kết nối Firebase'
+                      : '⚪ Chưa gắn Firebase Config (chỉ lưu máy này)'}
+                  </span>
+                </div>
+
                 {/* Thanh chuyển tab 3 chế độ */}
                 <div className="flex flex-wrap p-1.5 rounded-2xl bg-purple-50 border border-purple-100 mb-6 gap-1">
                   <button
@@ -1313,9 +1639,10 @@
 
                     <button
                       type="submit"
-                      className="w-full py-3.5 rounded-xl bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600 hover:from-pink-600 hover:to-purple-700 text-white font-bold text-sm shadow-lg shadow-pink-500/25 transition"
+                      disabled={authLoading}
+                      className="w-full py-3.5 rounded-xl bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600 hover:from-pink-600 hover:to-purple-700 disabled:opacity-65 text-white font-bold text-sm shadow-lg shadow-pink-500/25 transition"
                     >
-                      Đăng Nhập Vào CLB
+                      {authLoading ? '⏳ Đang kiểm tra trên Firebase...' : 'Đăng Nhập Vào CLB'}
                     </button>
 
                     <div className="p-3.5 rounded-2xl bg-purple-50/80 border border-purple-100 text-xs text-gray-600 flex flex-wrap items-center justify-between gap-2">
@@ -1624,9 +1951,10 @@
 
                     <button
                       type="submit"
-                      className="w-full py-3 rounded-xl bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600 text-white font-bold text-sm shadow-lg shadow-pink-500/25 hover:opacity-95 transition"
+                      disabled={authLoading}
+                      className="w-full py-3 rounded-xl bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600 disabled:opacity-65 text-white font-bold text-sm shadow-lg shadow-pink-500/25 hover:opacity-95 transition"
                     >
-                      Hoàn Tất Kích Hoạt & Đăng Nhập
+                      {authLoading ? '⏳ Đang xác thực & lưu lên Firebase...' : 'Hoàn Tất Kích Hoạt & Đăng Nhập'}
                     </button>
                   </form>
                 )}
@@ -2611,7 +2939,7 @@
           id: 'mec-' + Date.now(),
           memberCode: nextCode,
           username: cleanUser,
-          password: dirPassword.trim(),
+          password: hashPassword(dirPassword.trim()),
           fullName: dirFullName.trim(),
           className: dirClassName.trim(),
           department: dirDept,
@@ -2685,7 +3013,7 @@
               ...editingMember,
               role: safeRole,
               subTeam: editingMember.department === 'events' ? (editingMember.subTeam || 'operations') : null,
-              password: resetPassValue.trim() ? resetPassValue.trim() : m.password
+              password: resetPassValue.trim() ? hashPassword(resetPassValue.trim()) : m.password
             };
           })
         }));
@@ -5045,7 +5373,7 @@
 
       const handleSavePassword = (e) => {
         e.preventDefault();
-        if (oldPass !== currentUser.password) {
+        if (!verifyPassword(oldPass, currentUser.password)) {
           setPassError('Mật khẩu hiện tại chưa chính xác!');
           return;
         }
@@ -5054,7 +5382,7 @@
           return;
         }
         setPassError('');
-        onUpdateUser({ password: newPass.trim() });
+        onUpdateUser({ password: hashPassword(newPass.trim()) });
         onClose();
       };
 
@@ -5338,16 +5666,64 @@
                       Lưu & Kết Nối Firebase
                     </button>
                     {fbConfig && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFbInput('');
-                          onSaveFirebaseConfig('');
-                        }}
-                        className="px-3.5 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-xs font-bold"
-                      >
-                        Ngắt Kết Nối
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(fbConfig))));
+                            const base =
+                              window.location.protocol === 'file:'
+                                ? 'https://kaizen1001.github.io/'
+                                : window.location.origin + window.location.pathname;
+                            const shareUrl = `${base}?fb=${encodeURIComponent(encoded)}`;
+                            const ta = document.createElement('textarea');
+                            ta.value = shareUrl;
+                            ta.style.position = 'fixed';
+                            ta.style.opacity = '0';
+                            document.body.appendChild(ta);
+                            ta.select();
+                            try { document.execCommand('copy'); } catch (e) {}
+                            document.body.removeChild(ta);
+                            alert('Đã copy link kết nối Firebase nhanh! Gửi link này mở trên điện thoại để tự động đồng bộ:\n\n' + shareUrl);
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow"
+                        >
+                          🔗 Copy Link Mở Trên Điện Thoại
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const rawHtml = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+                            const cfgJson = JSON.stringify(fbConfig, null, 6);
+                            const patchedHtml = rawHtml.replace(
+                              /const DEFAULT_FIREBASE_CONFIG = \{[\s\S]*?\};/,
+                              `const DEFAULT_FIREBASE_CONFIG = ${cfgJson};`
+                            );
+                            const blob = new Blob([patchedHtml], { type: 'text/html;charset=utf-8' });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = 'index1-v5.html';
+                            document.body.appendChild(a);
+                            a.click();
+                            document.body.removeChild(a);
+                            URL.revokeObjectURL(url);
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow"
+                        >
+                          ⬇️ Tải File HTML Gắn Sẵn Firebase
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFbInput('');
+                            onSaveFirebaseConfig('');
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-xs font-bold"
+                        >
+                          Ngắt Kết Nối
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -5460,3 +5836,4 @@
   </script>
 </body>
 </html>
+Syncing database configurations and credentials
